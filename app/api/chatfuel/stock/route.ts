@@ -1,45 +1,75 @@
-import { NextResponse } from "next/server";
 import { timingSafeEqual } from "node:crypto";
-import { getStockSnapshot, getStockSnapshotVersion, stockSnapshotIsCurrent } from "@/lib/stock/stock-snapshot";
-import { listLineReservationRecords } from "@/lib/line-reservations";
+import { NextResponse } from "next/server";
+import {
+  buildChatfuelThaiSummary,
+  parseChatfuelStockFilters,
+  searchChatfuelStock,
+  type ChatfuelStockSearchInput
+} from "@/lib/chatfuel-stock-fixture";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
-const clean = (v: unknown) => String(v ?? "").trim();
-const plateKey = (v: unknown) => clean(v).normalize("NFKC").replace(/\s+/g, "").toUpperCase();
-const reply = (body: object, status = 200) => NextResponse.json(body, { status, headers: { "Cache-Control": "no-store" } });
+
+const response = (body: object, status = 200) => NextResponse.json(body, {
+  status,
+  headers: { "Cache-Control": "no-store" }
+});
+
+function isAuthorized(request: Request) {
+  const secret = process.env.CHATFUEL_STOCK_TOKEN;
+  if (!secret || secret.length < 32) return "not_configured" as const;
+  const expected = Buffer.from(`Bearer ${secret}`);
+  const actual = Buffer.from(request.headers.get("authorization") || "");
+  return actual.length === expected.length && timingSafeEqual(actual, expected) ? true : "unauthorized" as const;
+}
+
+function searchResponse(input: ChatfuelStockSearchInput) {
+  const parsed = parseChatfuelStockFilters(input);
+  if (!parsed.ok) return response({ ok: false, error: parsed.error, message: parsed.message }, 400);
+  const matches = searchChatfuelStock(parsed.filters);
+  const vehicles = matches.map(({ status: _status, ...vehicle }) => ({ ...vehicle, availability: "พร้อมขาย" }));
+  return response({
+    ok: true,
+    source: "mock_fixture",
+    databaseAccess: false,
+    total: vehicles.length,
+    message: buildChatfuelThaiSummary(matches),
+    vehicles
+  });
+}
+
+function authFailure(request: Request) {
+  const auth = isAuthorized(request);
+  if (auth === true) return null;
+  if (auth === "not_configured") return response({ ok: false, error: auth }, 503);
+  return response({ ok: false, error: auth }, 401);
+}
 
 export async function GET(request: Request) {
-  const secret = process.env.CHATFUEL_STOCK_TOKEN;
-  if (!secret || secret.length < 32) return reply({ ok: false, error: "not_configured" }, 503);
-  const expected = Buffer.from("Bearer " + secret);
-  const actual = Buffer.from(request.headers.get("authorization") || "");
-  if (actual.length !== expected.length || !timingSafeEqual(actual, expected)) return reply({ ok: false, error: "unauthorized" }, 401);
+  const denied = authFailure(request);
+  if (denied) return denied;
   const params = new URL(request.url).searchParams;
-  const query = clean(params.get("q")).toLowerCase();
-  const plate = plateKey(params.get("plate"));
-  if ((!query && !plate) || query.length > 100 || plate.length > 30) return reply({ ok: false, error: "invalid_query" }, 400);
-  const budgetRaw = params.get("maxPrice");
-  const budget = budgetRaw === null ? Infinity : Number(budgetRaw);
-  if (budgetRaw !== null && (!Number.isFinite(budget) || budget <= 0)) return reply({ ok: false, error: "invalid_budget" }, 400);
+  return searchResponse({
+    q: params.get("q"),
+    brand: params.get("brand"),
+    model: params.get("model"),
+    year: params.get("year"),
+    plate: params.get("plate"),
+    budget: params.get("budget"),
+    maxPrice: params.get("maxPrice"),
+    mileage: params.get("mileage"),
+    maxMileage: params.get("maxMileage")
+  });
+}
+
+export async function POST(request: Request) {
+  const denied = authFailure(request);
+  if (denied) return denied;
   try {
-    const [snapshot, marker, reservations] = await Promise.all([getStockSnapshot(), getStockSnapshotVersion(), listLineReservationRecords()]);
-    const age = Date.now() - Date.parse(marker.updatedAt);
-    if (!snapshot || !stockSnapshotIsCurrent(snapshot, marker) || !Number.isFinite(age) || age < 0 || age > 48 * 3600000) return reply({ ok: false, error: "stock_unavailable" }, 503);
-    const reserved = new Set(reservations.filter(r => r.active).map(r => plateKey(r.plateNormalized)));
-    const matches = snapshot.vehicles.filter(v => {
-      const price = Number(clean(v.salePrice).replace(/,/g, ""));
-      return clean(v.status) === "รอขาย" && !!plateKey(v.plate) && !reserved.has(plateKey(v.plate)) && Number.isFinite(price) && price > 0 && price <= budget &&
-        (!plate || plateKey(v.plate) === plate) && (!query || [v.brand,v.model,v.vehicleGroup,v.gear,v.color,v.parkingLocation].map(clean).join(" ").toLowerCase().includes(query));
-    });
-    const vehicles = matches.slice(0, 30).map(v => ({
-      plate: clean(v.plate), brand: clean(v.brand), model: clean(v.model), year: clean(v.year),
-      color: clean(v.color), gear: clean(v.gear), mileage: clean(v.mileage),
-      price: Number(clean(v.salePrice).replace(/,/g, "")), location: clean(v.parkingLocation),
-      conditionReviewRequired: true
-    }));
-    return reply({ ok: true, updatedAt: marker.updatedAt, total: matches.length, vehicles, requiresAvailabilityConfirmation: true });
+    const body = await request.json();
+    if (!body || typeof body !== "object" || Array.isArray(body)) throw new Error("invalid_json");
+    return searchResponse(body as ChatfuelStockSearchInput);
   } catch {
-    return reply({ ok: false, error: "stock_unavailable" }, 503);
+    return response({ ok: false, error: "invalid_request", message: "รูปแบบ JSON ไม่ถูกต้อง" }, 400);
   }
 }
