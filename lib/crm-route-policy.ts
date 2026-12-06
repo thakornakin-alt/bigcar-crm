@@ -12,6 +12,7 @@ const ADMIN_APIS = [
 ];
 const PUBLIC_APIS = ["/api/auth/login", "/api/auth/me", "/api/auth/self-register", "/api/auth/forgot-password", "/api/auth/reset-password", "/api/site-admin/login"];
 const EXTERNAL_APIS = [
+  "/api/chatfuel/stock", // Endpoint enforces its own bearer token.
   "/api/line/webhook",
   "/api/cron/rdd-line-reminders",
   "/api/realtime-booking/gmail-oauth/callback",
