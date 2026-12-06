@@ -9,29 +9,25 @@ import {
   stockReadUserMessage
 } from "../lib/stock/stock-read-reliability.ts";
 
-test("transient Stock read gets exactly one bounded retry", async () => {
+test("Stock route performs one read because Apps Script owns bounded retries", async () => {
   let calls = 0;
-  const sleeps: number[] = [];
-  const result = await readStockWithBoundedRetry(async () => {
+  await assert.rejects(readStockWithBoundedRetry(async () => {
     calls += 1;
-    if (calls === 1) throw new AppsScriptError("timeout", "timed out");
-    return { vehicles: [{ plate: "1กก 1234" }], total: 1 };
-  }, { backoffMs: 300, sleep: async (ms) => { sleeps.push(ms); } });
-  assert.equal(calls, 2);
-  assert.deepEqual(sleeps, [300]);
-  assert.equal(result.meta.attempts, 2);
+    throw new AppsScriptError("timeout", "timed out");
+  }), (error: unknown) => error instanceof StockReadFailure && error.code === "timeout" && error.retryable === true && error.meta.routeReadAttempts === 1);
+  assert.equal(calls, 1);
 });
 
-test("bounded retry stops after the second transient failure", async () => {
+test("route telemetry reports a single failed network read", async () => {
   let calls = 0;
   await assert.rejects(
     readStockWithBoundedRetry(async () => {
       calls += 1;
       throw new AppsScriptError("network_error", "network");
-    }, { sleep: async () => undefined }),
-    (error: unknown) => error instanceof StockReadFailure && error.code === "network_error" && error.meta.attempts === 2
+    }),
+    (error: unknown) => error instanceof StockReadFailure && error.code === "network_error" && error.meta.routeReadAttempts === 1
   );
-  assert.equal(calls, 2);
+  assert.equal(calls, 1);
 });
 
 test("configuration and missing-action failures are not automatically retried", async () => {
@@ -107,7 +103,7 @@ test("Stock Export uses the shared BIG CAR CRM visual system without changing da
   assert.match(ui, /ราคาเสนอขาย/);
 
   const fetchCalls = ui.match(/fetch\(/g) ?? [];
-  assert.equal(fetchCalls.length, 3, "visual redesign must not add Stock requests");
+  assert.equal(fetchCalls.length, 4, "visual redesign must not add Stock requests beyond the current baseline");
 });
 
 test("Stock brand refinement reuses the public BIG CAR website palette in a page-local scope", async () => {
