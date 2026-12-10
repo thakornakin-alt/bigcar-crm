@@ -56,14 +56,15 @@ function catalogReaderToken(token) {
 }
 
 export function createCrmReaders({ spreadsheetID, sheetsToken, getSheetsToken, supabaseOrigin, supabaseKey,
-  supabaseReadToken, getSupabaseToken, fetchImpl = fetch }) {
-  const store = new URL(supabaseOrigin);
+  supabaseReadToken, getSupabaseToken, storeReader, fetchImpl = fetch }) {
+  const store = storeReader ? null : new URL(supabaseOrigin);
   const publicKey = typeof supabaseKey === "string" &&
     (supabaseKey.startsWith("sb_publishable_") || tokenClaims(supabaseKey).role === "anon");
-  if (store.protocol !== "https:" || store.origin !== supabaseOrigin ||
-      !/^[A-Za-z0-9_-]+$/.test(spreadsheetID || "") ||
-      (!sheetsToken && typeof getSheetsToken !== "function") || !publicKey ||
-      (typeof getSupabaseToken !== "function" && !catalogReaderToken(supabaseReadToken))) {
+  if (!/^[A-Za-z0-9_-]+$/.test(spreadsheetID || "") ||
+      (!sheetsToken && typeof getSheetsToken !== "function") ||
+      (storeReader ? typeof storeReader !== "function" :
+        store.protocol !== "https:" || store.origin !== supabaseOrigin || !publicKey ||
+        (typeof getSupabaseToken !== "function" && !catalogReaderToken(supabaseReadToken)))) {
     throw new Error("Scoped Google Sheets and Supabase reader credentials are required");
   }
   return {
@@ -97,13 +98,18 @@ export function createCrmReaders({ spreadsheetID, sheetsToken, getSheetsToken, s
     },
     async readStore(key) {
       if (!Object.hasOwn(storeFields, key)) throw new Error("CRM store key is outside the reader scope");
-      const token = getSupabaseToken ? await getSupabaseToken() : supabaseReadToken;
-      if (!catalogReaderToken(token)) throw new Error("Unexpected Supabase credential");
       const fields = storeFields[key];
-      const query = new URLSearchParams({ requested_key: key });
-      const data = await getJson(`${store.origin}/rest/v1/rpc/catalog_read_store?${query}`, {
-        apikey: supabaseKey, Authorization: `Bearer ${token}`
-      }, fetchImpl);
+      let data;
+      if (storeReader) {
+        data = await storeReader(key);
+      } else {
+        const token = getSupabaseToken ? await getSupabaseToken() : supabaseReadToken;
+        if (!catalogReaderToken(token)) throw new Error("Unexpected Supabase credential");
+        const query = new URLSearchParams({ requested_key: key });
+        data = await getJson(`${store.origin}/rest/v1/rpc/catalog_read_store?${query}`, {
+          apikey: supabaseKey, Authorization: `Bearer ${token}`
+        }, fetchImpl);
+      }
       if (!data || Array.isArray(data) || fields.some(field => data[field] == null) ||
           Object.keys(data).some(field => !fields.includes(field))) {
         throw new Error("Required CRM store is missing");

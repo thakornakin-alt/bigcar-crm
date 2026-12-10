@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { createMachineCredential, createGoogleReadCredential } from "./chatfuel-catalog-machine-auth.mjs";
 import { createCrmReaders, createOriginalRtReader, readCrmCatalogInput } from "./chatfuel-catalog-crm-source.mjs";
+import { createPgCatalogReader } from "./chatfuel-catalog-pg-reader.mjs";
 
 async function readJsonFile(path) {
   return JSON.parse((await readFile(path, "utf8")).replace(/^\uFEFF/, ""));
@@ -59,9 +60,12 @@ function independentEvidence(env, fetchImpl, scheduled) {
   return () => readJsonFile(env.CATALOG_CHANNEL_COVERAGE);
 }
 
-export async function loadCrmDryRunInput(env, { scheduled = false, fetchImpl = fetch, now = Date.now } = {}) {
+export async function loadCrmDryRunInput(env, { scheduled = false, fetchImpl = fetch, now = Date.now, Pool } = {}) {
   const project = env.CATALOG_SUPABASE_PROJECT_REF;
-  if (!/^[a-z0-9]{20}$/.test(project ?? "") || env.CATALOG_SUPABASE_ORIGIN !== `https://${project}.supabase.co`) {
+  const transport = env.CATALOG_STORE_TRANSPORT ?? "rest";
+  const postgres = transport === "postgresql";
+  if (!/^[a-z0-9]{20}$/.test(project ?? "") || !["rest", "postgresql"].includes(transport) ||
+      (!postgres && env.CATALOG_SUPABASE_ORIGIN !== `https://${project}.supabase.co`)) {
     throw new Error("Confirm the Supabase project reference and origin");
   }
   const channels = JSON.parse(env.CATALOG_EXTRA_CHANNELS ?? "null");
@@ -71,7 +75,7 @@ export async function loadCrmDryRunInput(env, { scheduled = false, fetchImpl = f
   }
 
   const dependencies = { fetchImpl, now };
-  const machine = scheduled || env.CATALOG_OIDC_TOKEN_ENDPOINT ? createMachineCredential({
+  const machine = !postgres && (scheduled || env.CATALOG_OIDC_TOKEN_ENDPOINT) ? createMachineCredential({
     issuer: env.CATALOG_OIDC_ISSUER, tokenEndpoint: env.CATALOG_OIDC_TOKEN_ENDPOINT,
     clientID: env.CATALOG_OIDC_CLIENT_ID, clientSecret: env.CATALOG_OIDC_CLIENT_SECRET,
     subject: env.CATALOG_OIDC_SUBJECT, audience: env.CATALOG_OIDC_AUDIENCE, scope: env.CATALOG_OIDC_SCOPE
@@ -103,16 +107,26 @@ export async function loadCrmDryRunInput(env, { scheduled = false, fetchImpl = f
       }
     };
   });
-  const readers = createCrmReaders({
-    spreadsheetID: env.CATALOG_SHEETS_ID, sheetsToken: env.CATALOG_SHEETS_READ_TOKEN, getSheetsToken: sheets,
-    supabaseOrigin: env.CATALOG_SUPABASE_ORIGIN, supabaseKey: env.CATALOG_SUPABASE_PUBLISHABLE_KEY,
-    supabaseReadToken: env.CATALOG_SUPABASE_READ_TOKEN, getSupabaseToken: machine, fetchImpl
-  });
-  return readCrmCatalogInput({
-    ...readers, extraFeeds, coverage,
-    reviews: env.CATALOG_REVIEWED_CONDITIONS ? await readJsonFile(env.CATALOG_REVIEWED_CONDITIONS) : [],
-    readOriginalRt: createOriginalRtReader({
-      readStore: readers.readStore, gmailToken: env.CATALOG_GMAIL_READ_TOKEN, getGmailToken, fetchImpl
-    })
-  }, now);
+  const pgReader = postgres ? createPgCatalogReader({
+    project, host: env.CATALOG_PG_HOST, port: Number(env.CATALOG_PG_PORT ?? 5432),
+    password: env.CATALOG_PG_PASSWORD, ca: env.CATALOG_PG_CA_FILE
+      ? await readFile(env.CATALOG_PG_CA_FILE, "utf8") : undefined
+  }, { Pool }) : undefined;
+  try {
+    const readers = createCrmReaders({
+      spreadsheetID: env.CATALOG_SHEETS_ID, sheetsToken: env.CATALOG_SHEETS_READ_TOKEN, getSheetsToken: sheets,
+      supabaseOrigin: env.CATALOG_SUPABASE_ORIGIN, supabaseKey: env.CATALOG_SUPABASE_PUBLISHABLE_KEY,
+      supabaseReadToken: env.CATALOG_SUPABASE_READ_TOKEN, getSupabaseToken: machine,
+      storeReader: pgReader?.readStore, fetchImpl
+    });
+    return await readCrmCatalogInput({
+      ...readers, extraFeeds, coverage,
+      reviews: env.CATALOG_REVIEWED_CONDITIONS ? await readJsonFile(env.CATALOG_REVIEWED_CONDITIONS) : [],
+      readOriginalRt: createOriginalRtReader({
+        readStore: readers.readStore, gmailToken: env.CATALOG_GMAIL_READ_TOKEN, getGmailToken, fetchImpl
+      })
+    }, now);
+  } finally {
+    if (pgReader) await pgReader.close();
+  }
 }

@@ -2,6 +2,8 @@
 
 The reported installation is `stage_chatfuel_catalog_read_access_disabled` in project `ufwmwkqnsvxpftfrdise`. The Catalog roles and `public.catalog_read_store(text)` already exist. The gateway role has no Catalog membership and the RPC has the zero UUID. Preserve this state until the following review is complete.
 
+The currently requested route is [the dedicated PostgreSQL reader](chatfuel-catalog-postgres.md). Review that route first. The OIDC activation below is retained as a separate, inactive option.
+
 ## Issuer recommendation
 
 Use the existing team-scoped Vercel issuer, `https://oidc.vercel.com/thakornakin-8081s-projects`, as the **workload identity** if the owner already operates an approved credential exchange that can accept it. A historical Vercel token was inspected for claims only and confirmed the team issuer, a workload-shaped subject, and no database `role` claim. The historical token is expired and is never used by this runner. Vercel renews the workload assertion at runtime. Exchange policy must verify the Vercel signature, exact issuer, audience and project/environment subject before issuing a separate Catalog JWT. Changing a Vercel token's audience alone does not supply the Catalog UUID subject or `bigcar_catalog_reader` role. [Vercel token claims](https://vercel.com/docs/oidc/reference) · [Vercel audience exchange](https://vercel.com/changelog/custom-oidc-token-audiences)

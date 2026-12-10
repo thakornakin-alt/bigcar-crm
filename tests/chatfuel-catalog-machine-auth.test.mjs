@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
 import { createGoogleReadCredential, createMachineCredential } from "../scripts/chatfuel-catalog-machine-auth.mjs";
 import { loadCrmDryRunInput } from "../scripts/chatfuel-catalog-crm-runtime.mjs";
@@ -65,7 +68,7 @@ test("rejects unexpected identity, role, audience, scope and long-lived tokens w
   await assert.rejects(google, /read-only scope/);
 });
 
-test("scheduled mode reads machine, CRM and coverage over HTTPS and only produces a proposed Catalog plan", async () => {
+test("scheduled mode uses REST or scoped PostgreSQL and only produces a proposed Catalog plan", async t => {
   const now = Date.parse("2026-12-11T03:00:00Z");
   const at = new Date(now).toISOString();
   const names = ["line", "crm-bookings", "crm-sales", "realtime-bookings", "legacy-realtime"];
@@ -150,4 +153,48 @@ test("scheduled mode reads machine, CRM and coverage over HTTPS and only produce
   }, { scheduled: true, fetchImpl, now: () => now });
   assert.deepEqual(directInput.sources, input.sources);
   assert.equal(evidenceCalls, 5);
+
+  const directory = await mkdtemp(join(tmpdir(), "catalog-pg-fixture-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const ca = join(directory, "ca.pem");
+  await writeFile(ca, "-----BEGIN CERTIFICATE-----\nfixture");
+  let postgresReads = 0;
+  let closed = false;
+  class Pool {
+    constructor(options) { assert.equal(options.ssl.rejectUnauthorized, true); }
+    on() {}
+    async connect() {
+      return {
+        async query(query) {
+          if (typeof query === "string") return;
+          postgresReads++;
+          const payload = {
+            "line-reservations.json": { storeUpdatedAt: at, byPlate: { TEST2: { active: true, plateNormalized: "TEST2" } } },
+            "realtime-booking-v2.json": { storeUpdatedAt: at, queue: [] },
+            "booking-delivery.json": { records: [] }
+          }[query.values[0]];
+          return { rows: [{ payload }] };
+        },
+        release() {}
+      };
+    }
+    async end() { closed = true; }
+  }
+  const sqlInput = await loadCrmDryRunInput({
+    ...env, CATALOG_STORE_TRANSPORT: "postgresql",
+    CATALOG_OIDC_TOKEN_ENDPOINT: undefined, CATALOG_SUPABASE_ORIGIN: undefined,
+    CATALOG_SUPABASE_PUBLISHABLE_KEY: undefined,
+    CATALOG_PG_HOST: "aws-0-example-1.pooler.supabase.com", CATALOG_PG_PASSWORD: "fixture",
+    CATALOG_PG_CA_FILE: ca
+  }, {
+    scheduled: true, Pool, now: () => now,
+    fetchImpl: (url, request) => {
+      assert.notEqual(new URL(url).hostname, "ufwmwkqnsvxpftfrdise.supabase.co");
+      assert.notEqual(new URL(url).hostname, "catalog-issuer.example");
+      return fetchImpl(url, request);
+    }
+  });
+  assert.equal(postgresReads, 3);
+  assert.equal(closed, true);
+  assert.deepEqual(sqlInput.sources, input.sources);
 });

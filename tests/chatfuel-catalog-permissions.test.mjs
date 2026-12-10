@@ -108,3 +108,56 @@ test("activates the reviewed disabled migration in place and binds subject, issu
   await assert.rejects(get("https://catalog.example", undefined), { code: "42501" });
   assert.equal((await get("https://catalog.example", ["catalog"])).rows[0].payload, null);
 });
+
+test("staged SQL reader is blocked by default write capabilities and exposes only the filtered RPC after explicit enablement", async t => {
+  const db = await database(t);
+  const [review, stage, postgresReview] = await Promise.all([
+    readSql("catalog-activation-review.sql"), readSql("catalog-stage-postgres-reader.sql"),
+    readSql("catalog-postgres-review.sql")
+  ]);
+  await db.exec(access.replace("grant bigcar_catalog_reader to authenticator;", ""));
+  const reviewed = (await db.exec(review)).flatMap(result => result.rows).find(row => row.reviewed_definition_sha256);
+  const prepared = stage.replace("reviewed_definition_sha256 constant text := ''",
+    `reviewed_definition_sha256 constant text := '${reviewed.reviewed_definition_sha256}'`);
+  await assert.rejects(db.exec(stage), /reviewed disabled RPC definition digest/);
+  await db.exec("rollback");
+  await assert.rejects(db.exec(prepared), /extra routine|unexpected database/);
+  await db.exec("rollback");
+
+  // Hardening for this disposable fixture only. The migration never revokes PUBLIC privileges.
+  await db.exec(`
+    do $$ declare routine regprocedure; dbname text := current_database(); begin
+      execute format('revoke temporary on database %I from public', dbname);
+      for routine in select oid::regprocedure from pg_proc where pronamespace = 'pg_catalog'::regnamespace
+        and proname in ('lo_create','lo_creat','lo_from_bytea','lo_put','lo_import','lowrite','lo_unlink','pg_logical_emit_message')
+      loop execute format('revoke execute on function %s from public', routine); end loop;
+    end $$;
+  `);
+  await db.exec("create schema fixture; grant usage on schema fixture to public; create table fixture.extra (private_column text); grant select (private_column) on fixture.extra to public;");
+  await assert.rejects(db.exec(prepared), /extra relation: fixture.extra/);
+  await db.exec("rollback; revoke select (private_column) on fixture.extra from public;");
+  const before = (await db.query("select 'public.catalog_read_store(text)'::regprocedure::oid as id")).rows[0].id;
+  await db.exec(prepared);
+  assert.equal((await db.query("select rolcanlogin from pg_roles where rolname = 'bigcar_catalog_sql_login'")).rows[0].rolcanlogin, false);
+  assert.equal((await db.query("select 'public.catalog_read_store(text)'::regprocedure::oid as id")).rows[0].id, before);
+  assert.equal((await db.query("select pg_has_role('authenticator','bigcar_catalog_reader','MEMBER') as enabled")).rows[0].enabled, false);
+  const candidatePermissions = (await db.exec(postgresReview)).flatMap(result => result.rows);
+  assert.ok(candidatePermissions.some(row => row.routine?.endsWith("catalog_read_store(text)") && !row.granted_to_public));
+  await db.exec(`
+    insert into public.big_car_crm_store (store_key, data)
+    values ('line-reservations.json', '{"byPlate":{"r":{"active":true,"plateNormalized":"TEST1","sourceText":"private"}}}');
+    alter role bigcar_catalog_sql_login login;
+    set session authorization bigcar_catalog_sql_login;
+  `);
+  const result = await db.query("select public.catalog_read_store('line-reservations.json') as data");
+  assert.equal(result.rows[0].data.byPlate.r.plateNormalized, "TEST1");
+  assert.doesNotMatch(JSON.stringify(result.rows), /private/);
+  await assert.rejects(db.query("select public.catalog_read_store('stock-snapshot.json')"), { code: "42501" });
+  await assert.rejects(db.query("select data from public.big_car_crm_store"), { code: "42501" });
+  await assert.rejects(db.query("update public.big_car_crm_store set data='{}'"), { code: "42501" });
+  await assert.rejects(db.query("create temp table unexpected (id int)"), { code: "42501" });
+  await assert.rejects(db.query("set role bigcar_catalog_reader"), { code: "42501" });
+  await db.exec("reset session authorization;");
+  await db.exec("set session authorization bigcar_catalog_reader;");
+  await assert.rejects(db.query("select public.catalog_read_store('line-reservations.json')"), { code: "42501" });
+});
