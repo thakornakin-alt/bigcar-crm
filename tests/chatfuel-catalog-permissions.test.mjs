@@ -73,3 +73,38 @@ test("SQL refuses to provision a role that would inherit PUBLIC relation or rout
   const { rows } = await db.query("select rolname from pg_roles where rolname = 'bigcar_catalog_reader'");
   assert.deepEqual(rows, []);
 });
+
+test("activates the reviewed disabled migration in place and binds subject, issuer and audience", async t => {
+  const db = await database(t);
+  const [review, activate] = await Promise.all([
+    readSql("catalog-activation-review.sql"), readSql("catalog-activate-existing.sql")
+  ]);
+  await db.exec(access.replace("grant bigcar_catalog_reader to authenticator;", ""));
+  const reviewed = (await db.exec(review)).flatMap(result => result.rows).find(row => row.reviewed_definition_sha256);
+  assert.equal(reviewed.gateway_enabled, false);
+  assert.match(reviewed.definition_for_review, /00000000-0000-0000-0000-000000000000/);
+  const before = (await db.query("select 'public.catalog_read_store(text)'::regprocedure::oid as id")).rows[0].id;
+  const prepared = activate
+    .replace("machine_subject constant uuid := '00000000-0000-0000-0000-000000000000'", `machine_subject constant uuid := '${subject}'`)
+    .replace("approved_issuer constant text := ''", "approved_issuer constant text := 'https://catalog.example'")
+    .replace("approved_audience constant text := ''", "approved_audience constant text := 'catalog'")
+    .replace("reviewed_definition_sha256 constant text := ''", `reviewed_definition_sha256 constant text := '${reviewed.reviewed_definition_sha256}'`);
+  await assert.rejects(db.exec(activate), /reviewed activation parameters/);
+  await db.exec("rollback;");
+  await assert.rejects(db.exec(prepared.replace(reviewed.reviewed_definition_sha256, "0".repeat(64))), /reviewed disabled definition/);
+  await db.exec("rollback;");
+  await db.exec(prepared);
+  const after = (await db.query("select 'public.catalog_read_store(text)'::regprocedure::oid as id")).rows[0].id;
+  assert.equal(after, before);
+  assert.equal((await db.query("select pg_has_role('authenticator','bigcar_catalog_reader','MEMBER') as enabled")).rows[0].enabled, true);
+  await db.exec("set role bigcar_catalog_reader");
+  const get = async (iss, aud) => {
+    await db.query("select set_config('request.jwt.claims', $1, false)",
+      [JSON.stringify({ sub: subject, role: "bigcar_catalog_reader", iss, aud })]);
+    return db.query("select public.catalog_read_store('line-reservations.json') as payload");
+  };
+  await assert.rejects(get("https://other.example", "catalog"), { code: "42501" });
+  await assert.rejects(get("https://catalog.example", ["catalog", "other"]), { code: "42501" });
+  await assert.rejects(get("https://catalog.example", undefined), { code: "42501" });
+  assert.equal((await get("https://catalog.example", ["catalog"])).rows[0].payload, null);
+});

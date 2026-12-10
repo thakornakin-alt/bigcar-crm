@@ -3,6 +3,7 @@ param(
     [switch] $CreateVirtualUser,
     [string] $StockPackage,
     [switch] $CrmDryRun,
+    [switch] $ScheduledDryRun,
     [string] $SearchQuery
 )
 
@@ -35,6 +36,9 @@ function Invoke-Chatfuel([string] $Query, [Security.SecureString] $Secret) {
 
 try {
     if ([Environment]::OSVersion.Platform -ne 'Win32NT') { throw 'Windows DPAPI is required.' }
+    if ($ScheduledDryRun -and ($CreateVirtualUser -or $StockPackage -or $CrmDryRun -or $SearchQuery)) {
+        throw 'Scheduled dry runs are read-only and return counts only.'
+    }
 
     if ($CreateVirtualUser) {
         if (Test-Path -LiteralPath $tokenFile) { throw 'A token is already stored. Run without -CreateVirtualUser to test it.' }
@@ -97,9 +101,11 @@ query ReadCatalog($botID: BotID!) {
     $products = @($catalog.goodsCatalog | Where-Object { $_.__typename -eq 'GoodsProduct' }).Count
     Write-Output "Catalog read OK. Products: $products."
 
-    if ($StockPackage -or $CrmDryRun) {
+    if ($StockPackage -or $CrmDryRun -or $ScheduledDryRun) {
         if ($CrmDryRun -and $StockPackage) { throw 'Choose a local package or the approved CRM reader.' }
-        $packagePath = if ($CrmDryRun) { '--crm' } else { (Resolve-Path -LiteralPath $StockPackage).ProviderPath }
+        $packagePath = if ($ScheduledDryRun) { '--scheduled-crm' }
+          elseif ($CrmDryRun) { '--crm' }
+          else { (Resolve-Path -LiteralPath $StockPackage).ProviderPath }
         if (-not (Test-Path -LiteralPath $identityFile)) {
             $rng = [Security.Cryptography.RandomNumberGenerator]::Create()
             try {

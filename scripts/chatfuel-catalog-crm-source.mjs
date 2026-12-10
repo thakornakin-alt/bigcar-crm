@@ -50,22 +50,28 @@ function tokenClaims(token) {
   }
 }
 
-export function createCrmReaders({ spreadsheetID, sheetsToken, supabaseOrigin, supabaseKey, supabaseReadToken,
-  fetchImpl = fetch }) {
+function catalogReaderToken(token) {
+  const claims = tokenClaims(token);
+  return claims.role === "bigcar_catalog_reader" && /^[a-f0-9-]{36}$/i.test(claims.sub ?? "");
+}
+
+export function createCrmReaders({ spreadsheetID, sheetsToken, getSheetsToken, supabaseOrigin, supabaseKey,
+  supabaseReadToken, getSupabaseToken, fetchImpl = fetch }) {
   const store = new URL(supabaseOrigin);
-  const claims = tokenClaims(supabaseReadToken);
   const publicKey = typeof supabaseKey === "string" &&
     (supabaseKey.startsWith("sb_publishable_") || tokenClaims(supabaseKey).role === "anon");
   if (store.protocol !== "https:" || store.origin !== supabaseOrigin ||
       !/^[A-Za-z0-9_-]+$/.test(spreadsheetID || "") ||
-      !sheetsToken || !publicKey || claims.role !== "bigcar_catalog_reader" ||
-      !/^[a-f0-9-]{36}$/i.test(claims.sub ?? "")) {
+      (!sheetsToken && typeof getSheetsToken !== "function") || !publicKey ||
+      (typeof getSupabaseToken !== "function" && !catalogReaderToken(supabaseReadToken))) {
     throw new Error("Scoped Google Sheets and Supabase reader credentials are required");
   }
   return {
     async readColumns(sheet, fields, optional = []) {
       const base = `${sheetsOrigin}/v4/spreadsheets/${spreadsheetID}/values`;
-      const headers = { Authorization: `Bearer ${sheetsToken}` };
+      const token = getSheetsToken ? await getSheetsToken() : sheetsToken;
+      if (typeof token !== "string" || !token) throw new Error("Missing Google Sheets credential");
+      const headers = { Authorization: `Bearer ${token}` };
       const range = encodeURIComponent(`${sheet}!1:1`);
       const heading = (await getJson(`${base}/${range}`, headers, fetchImpl)).values?.[0];
       if (!Array.isArray(heading)) throw new Error("CRM sheet header is missing");
@@ -91,10 +97,12 @@ export function createCrmReaders({ spreadsheetID, sheetsToken, supabaseOrigin, s
     },
     async readStore(key) {
       if (!Object.hasOwn(storeFields, key)) throw new Error("CRM store key is outside the reader scope");
+      const token = getSupabaseToken ? await getSupabaseToken() : supabaseReadToken;
+      if (!catalogReaderToken(token)) throw new Error("Unexpected Supabase credential");
       const fields = storeFields[key];
       const query = new URLSearchParams({ requested_key: key });
       const data = await getJson(`${store.origin}/rest/v1/rpc/catalog_read_store?${query}`, {
-        apikey: supabaseKey, Authorization: `Bearer ${supabaseReadToken}`
+        apikey: supabaseKey, Authorization: `Bearer ${token}`
       }, fetchImpl);
       if (!data || Array.isArray(data) || fields.some(field => data[field] == null) ||
           Object.keys(data).some(field => !fields.includes(field))) {
@@ -159,9 +167,9 @@ export function readRtColumn(bytes) {
   return candidates[0];
 }
 
-export function createOriginalRtReader({ readStore, gmailToken, fetchImpl = fetch }) {
+export function createOriginalRtReader({ readStore, gmailToken, getGmailToken, fetchImpl = fetch }) {
   return async ({ importedAt }) => {
-    if (!gmailToken) throw new Error("A Gmail read-only token is required for the original RT workbook");
+    if (!gmailToken && !getGmailToken) throw new Error("A Gmail read-only token is required for the original RT workbook");
     const staging = await readStore("stock-import-staging.json");
     const item = staging?.items?.find(entry => entry.id === staging.latestConfirmedId);
     const confirmed = Date.parse(item?.confirmedAt);
@@ -172,7 +180,9 @@ export function createOriginalRtReader({ readStore, gmailToken, fetchImpl = fetc
       throw new Error("The Gmail staging record does not match the stock import");
     }
     const base = "https://gmail.googleapis.com/gmail/v1/users/me/messages";
-    const headers = { Authorization: `Bearer ${gmailToken}` };
+    const token = getGmailToken ? await getGmailToken() : gmailToken;
+    if (typeof token !== "string" || !token) throw new Error("Missing Gmail read-only credential");
+    const headers = { Authorization: `Bearer ${token}` };
     const epoch = Math.floor(received / 1000);
     const params = new URLSearchParams({
       q: `from:${stockSender} after:${epoch - 2} before:${epoch + 2} has:attachment`,
@@ -276,6 +286,7 @@ export async function readCrmCatalogInput({ readColumns, readStore, readOriginal
     if (!status) throw new Error("Booking delivery status is missing");
     return status !== "ยกเลิก" || Boolean(row.deliveredAt);
   });
+  const coverageEvidence = typeof coverage === "function" ? await coverage() : coverage;
   const now = clock();
   const sources = [
     { name: "line", blockedPlates: linePlates },
@@ -288,6 +299,6 @@ export async function readCrmCatalogInput({ readColumns, readStore, readOriginal
   const version = createHash("sha256").update(JSON.stringify({ updatedAt, vehicles })).digest("hex");
   const marker = { version, updatedAt };
   const stock = { ...marker, total: vehicles.length, vehicles };
-  planStockEligibility(stock, marker, reconcileReservations(sources, expectedSources, now, coverage), now);
-  return { stock, marker, sources, expectedSources, coverage };
+  planStockEligibility(stock, marker, reconcileReservations(sources, expectedSources, now, coverageEvidence), now);
+  return { stock, marker, sources, expectedSources, coverage: coverageEvidence };
 }
