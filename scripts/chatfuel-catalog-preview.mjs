@@ -3,7 +3,7 @@ import { plan } from "./chatfuel-catalog-dry-run.mjs";
 
 const endpoint = "https://panel.chatfuel.com/graphql";
 const currency = "THB";
-const requiredSources = ["line", "crm-bookings", "realtime-bookings", "crm-sales"];
+export const requiredSources = ["crm-sales", "line", "crm-bookings", "realtime-bookings"];
 const maxReservationAge = 15 * 60 * 1000;
 
 function digest(secret, value) {
@@ -32,7 +32,7 @@ function managedInventory(catalog, secret) {
   return managed;
 }
 
-function reconcileReservations(sources, expectedSources, now) {
+export function reconcileReservations(sources, expectedSources, now) {
   if (!Array.isArray(sources) || !Array.isArray(expectedSources) ||
       expectedSources.some(source => typeof source !== "string" || !source.trim())) {
     throw new Error("Reservation and sales sources must be configured");
@@ -51,15 +51,16 @@ function reconcileReservations(sources, expectedSources, now) {
         source.blockedPlates.some(plate => typeof plate !== "string" || !plate.trim())) {
       throw new Error("A reservation or sales source is missing, stale, or incomplete");
     }
-    entries.push(...source.blockedPlates);
+    for (const plate of source.blockedPlates) entries.push({ active: true, plateNormalized: plate, source: name });
   }
-  return { byPlate: Object.fromEntries(entries.map((plate, index) => [
-    index, { active: true, plateNormalized: plate }
-  ])) };
+  return { byPlate: Object.fromEntries(entries.map((entry, index) => [index, entry])) };
+}
+
+export function planStockEligibility(snapshot, marker, reservations, now = Date.now()) {
+  return plan(snapshot, marker, reservations, now, vehicle => vehicle);
 }
 
 // managed maps signed Catalog identities to products owned by this integration.
-// Build the plan with an approved RT export and a reconciled reservation export.
 export function planCatalogChanges(snapshot, marker, reservations, managed, identitySecret, now = Date.now()) {
   if (typeof identitySecret !== "string" || identitySecret.length < 32) {
     throw new Error("Catalog identity secret is required");
@@ -68,18 +69,7 @@ export function planCatalogChanges(snapshot, marker, reservations, managed, iden
       new Set([...managed.values()].map(item => item.id)).size !== managed.size) {
     throw new Error("Invalid managed Catalog inventory");
   }
-
-  const rtSnapshot = {
-    ...snapshot,
-    vehicles: Array.isArray(snapshot?.vehicles) ? snapshot.vehicles.map(vehicle => {
-      if (String(vehicle?.status ?? "").trim().normalize("NFKC") === "รอขาย") {
-        if (!Object.hasOwn(vehicle, "ราคาเสนอขายRT")) throw new Error("RT price column is missing from the stock export");
-        if (!Object.hasOwn(vehicle, "pdiNote")) throw new Error("PDI note column is missing from the stock export");
-      }
-      return vehicle && { ...vehicle, salePrice: vehicle["ราคาเสนอขายRT"] };
-    }) : null
-  };
-  const eligibility = plan(rtSnapshot, marker, reservations, now, vehicle => vehicle);
+  const eligibility = planStockEligibility(snapshot, marker, reservations, now);
   const sourceByKey = new Map(eligibility.products.map(product => [
     catalogIdentity(identitySecret, product.stockKey), product
   ]));
@@ -98,7 +88,12 @@ export function planCatalogChanges(snapshot, marker, reservations, managed, iden
         `เลขไมล์ ${vehicle.mileage} กม.`,
         `สี ${vehicle.color || "สอบถาม"}`,
         `เกียร์ ${vehicle.gear || "สอบถาม"}`,
-        "โปรดยืนยันสถานะและสภาพรถกับทีมขายก่อนจอง"
+        `ทะเบียน ${vehicle.plate}`,
+        `สถานที่จอด ${vehicle.parkingLocation}`,
+        ...vehicle.materialDefects.map(fact => `ข้อบกพร่องสำคัญ: ${fact}`),
+        vehicle.conditionReviewPending
+          ? "โปรดให้ทีมขายตรวจสอบและแจ้งข้อบกพร่องสำคัญก่อนตัดสินใจซื้อ"
+          : "โปรดยืนยันสถานะรถกับทีมขายก่อนจอง"
       ].join(" | "),
       price: { amount: String(vehicle.priceTHB), currency },
       images: current?.imageIDs ?? [],
@@ -117,7 +112,16 @@ export function planCatalogChanges(snapshot, marker, reservations, managed, iden
     }
   }
 
-  return { actions, totalEligible: eligibility.totalEligible, excluded: eligibility.excluded };
+  return {
+    actions,
+    totalEligible: eligibility.totalEligible,
+    totalInput: eligibility.totalInput,
+    excluded: eligibility.excluded,
+    conditionReviewPending: eligibility.products.filter(product => product.conditionReviewPending).length,
+    withMaterialDefects: eligibility.products.filter(product => product.materialDefects.length > 0).length,
+    statusBreakdown: eligibility.statusBreakdown,
+    blockedByFeed: eligibility.blockedByFeed
+  };
 }
 
 const operations = {
@@ -197,7 +201,8 @@ function prepareSync(input, botID, current, now) {
     throw new Error("Catalog identity secret is required");
   }
   const reservations = reconcileReservations(sources, expectedSources, now);
-  const { actions, totalEligible, excluded } = planCatalogChanges(
+  const { actions, totalEligible, totalInput, excluded, statusBreakdown, blockedByFeed,
+    conditionReviewPending, withMaterialDefects } = planCatalogChanges(
     stock, marker, reservations, managedInventory(current, identitySecret), identitySecret, now
   );
   const fingerprint = createHmac("sha256", identitySecret).update(JSON.stringify({
@@ -205,7 +210,13 @@ function prepareSync(input, botID, current, now) {
   })).digest("hex");
   const counts = { create: 0, update: 0, withdraw: 0 };
   for (const action of actions) counts[action.kind]++;
-  return { actions, summary: { fingerprint, counts, totalEligible, excluded } };
+  return {
+    actions,
+    summary: {
+      fingerprint, counts, totalInput, totalEligible, totalExcluded: totalInput - totalEligible,
+      excluded, statusBreakdown, blockedByFeed, conditionReviewPending, withMaterialDefects
+    }
+  };
 }
 
 export function summarizeCatalogPlan(input, botID, current, now = Date.now()) {

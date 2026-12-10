@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { plan } from "../scripts/chatfuel-catalog-dry-run.mjs";
+import { buildStockPackage } from "../scripts/chatfuel-catalog-export.mjs";
 import { planCatalogChanges, syncCatalog } from "../scripts/chatfuel-catalog-preview.mjs";
 
 const now = Date.now();
@@ -20,7 +21,7 @@ const snapshot = (...vehicles) => ({
 const reservations = { byPlate: { one: { active: true, plateNormalized: "กข3" } } };
 const identity = "fixture-identity-secret-only-for-tests";
 
-test("dry run filters sales, auction, LINE reservations and PDI notes", () => {
+test("dry run filters sales, auction and LINE reservations while retaining cars with PDI notes", () => {
   const input = snapshot(
     { ...base, plate: "กข 1" },
     { ...base, plate: "กข 2", status: "ขายแล้ว" },
@@ -29,10 +30,13 @@ test("dry run filters sales, auction, LINE reservations and PDI notes", () => {
     { ...base, plate: "กข 5", pdiNote: "condition note" }
   );
   const result = plan(input, marker, reservations, now);
-  assert.equal(result.totalEligible, 1);
+  assert.equal(result.totalEligible, 2);
+  assert.equal(result.products[0].priceTHB, 399000);
   assert.deepEqual(result.excluded, {
-    status: 2, reserved: 1, duplicateOrMissingPlate: 0, conditionReview: 1, incomplete: 0
+    status: 2, reserved: 1, duplicateOrMissingPlate: 0, incomplete: 0
   });
+  assert.equal(result.products[1].conditionReviewPending, true);
+  assert.doesNotMatch(JSON.stringify(result.products), /condition note/);
   assert.throws(() => plan(input, marker, reservations, now + 49 * 3600000));
   assert.throws(() => plan(input, { ...marker, version: "different" }, reservations, now));
 });
@@ -72,7 +76,7 @@ function catalogService() {
     botID: "mock-bot", token: "mock-token",
     fetchImpl: async (url, request) => {
       assert.equal(url, "https://panel.chatfuel.com/graphql");
-      assert.doesNotMatch(request.body, /Internal location|private phone|กข|mock-token|999999/);
+      assert.doesNotMatch(request.body, /private phone|internal note|mock-token|999999/);
       const { query, variables } = JSON.parse(request.body);
       assert.equal(variables.botID, "mock-bot");
       if (query.includes("query ReadCatalog")) {
@@ -108,6 +112,7 @@ test("reads and plans before applying; creates, updates RT and withdraws only ow
   await syncCatalog(initial, service.credentials, { clock, approvedFingerprint: initialPlan.fingerprint });
 
   const existing = service.goods.get("1");
+  assert.match(existing.description, /ทะเบียน กข 2.*สถานที่จอด Internal location/);
   existing.images = [{ id: "photo" }];
   const revised = inputFor(
     cars[0], { ...cars[1], "ราคาเสนอขายRT": "410,000" },
@@ -180,4 +185,30 @@ test("read-only plan command returns just counts and a fingerprint for a local e
   });
   assert.doesNotMatch(output, /กข|399000|mock-bot|fixture-identity|Toyota/);
   assert.deepEqual(JSON.parse(output).counts, { create: 1, update: 0, withdraw: 0 });
+});
+
+test("packages internal PDI separately from booking text and rejects a missing or stale feed", async t => {
+  const directory = await mkdtemp(join(tmpdir(), "bigcar-stock-export-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const line = { ...sources[0], byPlate: { one: { active: true, plateNormalized: "กข 6", sourceText: "private text" } } };
+  const files = {
+    "stock-snapshot": snapshot({ ...base, plate: "กข 1", pdiNote: "private text" }),
+    "stock-snapshot-version": { ...marker, sourceName: "private name" },
+    channels: { expectedSources: ["branch-orders"] },
+    "line-reservations": line,
+    ...Object.fromEntries(sources.filter(source => source.name !== "line").map(source => [source.name, source]))
+  };
+  delete files["branch-orders"];
+  const save = (name, data) => writeFile(join(directory, `${name}.json`), JSON.stringify(data));
+  await Promise.all(Object.entries(files).map(([name, data]) => save(name, data)));
+  await assert.rejects(buildStockPackage(directory, clock), /ENOENT/);
+  const branch = sources.find(source => source.name === "branch-orders");
+  await save("branch-orders", { ...branch, capturedAt: new Date(now - 16 * 60_000).toISOString() });
+  await assert.rejects(buildStockPackage(directory, clock), /stale/);
+  await save("branch-orders", branch);
+  const output = await buildStockPackage(directory, clock);
+  assert.doesNotMatch(JSON.stringify(output.sources), /private|999999/);
+  assert.equal(output.stock.vehicles[0].pdiNote, "private text");
+  assert.deepEqual(output.sources.find(source => source.name === "line").blockedPlates, ["กข 6"]);
+  assert.deepEqual(JSON.parse(await readFile(join(directory, "line-reservations.json"), "utf8")), line);
 });

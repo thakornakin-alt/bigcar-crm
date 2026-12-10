@@ -1,7 +1,9 @@
 [CmdletBinding()]
 param(
     [switch] $CreateVirtualUser,
-    [string] $StockPackage
+    [string] $StockPackage,
+    [switch] $CrmDryRun,
+    [string] $SearchQuery
 )
 
 $ErrorActionPreference = 'Stop'
@@ -95,8 +97,9 @@ query ReadCatalog($botID: BotID!) {
     $products = @($catalog.goodsCatalog | Where-Object { $_.__typename -eq 'GoodsProduct' }).Count
     Write-Output "Catalog read OK. Products: $products."
 
-    if ($StockPackage) {
-        $packagePath = (Resolve-Path -LiteralPath $StockPackage).ProviderPath
+    if ($StockPackage -or $CrmDryRun) {
+        if ($CrmDryRun -and $StockPackage) { throw 'Choose a local package or the approved CRM reader.' }
+        $packagePath = if ($CrmDryRun) { '--crm' } else { (Resolve-Path -LiteralPath $StockPackage).ProviderPath }
         if (-not (Test-Path -LiteralPath $identityFile)) {
             $rng = [Security.Cryptography.RandomNumberGenerator]::Create()
             try {
@@ -124,10 +127,12 @@ query ReadCatalog($botID: BotID!) {
             $OutputEncoding = New-Object Text.UTF8Encoding($false)
             $inputJson = @{
                 botID = $botID
-                catalog = $catalog.goodsCatalog
+                catalog = @($catalog.goodsCatalog)
                 identitySecret = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($identityPointer)
             } | ConvertTo-Json -Compress -Depth 12
-            $inputJson | & node (Join-Path $PSScriptRoot 'chatfuel-catalog-plan.mjs') $packagePath
+            $planArgs = @($packagePath)
+            if ($SearchQuery) { $planArgs += $SearchQuery }
+            $inputJson | & node (Join-Path $PSScriptRoot 'chatfuel-catalog-plan.mjs') @planArgs
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         } finally {
             $OutputEncoding = $previousEncoding
