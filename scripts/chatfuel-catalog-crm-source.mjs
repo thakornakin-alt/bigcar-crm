@@ -1,13 +1,14 @@
 import { createHash } from "node:crypto";
 import XLSX from "xlsx";
 import { planStockEligibility, reconcileReservations } from "./chatfuel-catalog-preview.mjs";
+import { yardExpiry } from "./chatfuel-catalog-recommend.mjs";
 
 const sheetsOrigin = "https://sheets.googleapis.com";
 const cancelledReports = new Set(["deleted", "send_cancelled", "cancelled", "ยกเลิก"]);
 const stockColumns = {
   plate: "Plate", brand: "Brand", model: "Model", year: "ปีจดทะเบียน", color: "Color",
   status: "Status", gear: "Gear", mileage: "Mileage", pdiNote: "PdiNote",
-  parkingLocation: "ParkingLocation", importedAt: "ImportedAt", vehicleGroup: "VehicleGroup"
+  parkingLocation: "ParkingLocation", importedAt: "ImportedAt", vehicleGroup: "VehicleGroup", trim: "Trim"
 };
 const rt = "ราคาเสนอขายRT";
 const stockSender = "sirinada.p@tgh.co.th";
@@ -57,7 +58,7 @@ export function createCrmReaders({ spreadsheetID, sheetsToken, supabaseOrigin, s
     (supabaseKey.startsWith("sb_publishable_") || tokenClaims(supabaseKey).role === "anon");
   if (store.protocol !== "https:" || store.origin !== supabaseOrigin ||
       !/^[A-Za-z0-9_-]+$/.test(spreadsheetID || "") ||
-      !sheetsToken || !publicKey || claims.role !== "authenticated" ||
+      !sheetsToken || !publicKey || claims.role !== "bigcar_catalog_reader" ||
       !/^[a-f0-9-]{36}$/i.test(claims.sub ?? "")) {
     throw new Error("Scoped Google Sheets and Supabase reader credentials are required");
   }
@@ -203,17 +204,18 @@ export function createOriginalRtReader({ readStore, gmailToken, fetchImpl = fetc
 
 // The caller supplies the confirmed channel list and approved read-only transports.
 // Intentionally has no environment-loading or scheduled entry point.
-export async function readCrmCatalogInput({ readColumns, readStore, readOriginalRt, extraFeeds, reviews = [] }, clock = Date.now) {
+export async function readCrmCatalogInput({ readColumns, readStore, readOriginalRt, extraFeeds, reviews = [], coverage }, clock = Date.now) {
   if (!Array.isArray(extraFeeds) || extraFeeds.some(feed => !/^[a-z][a-z0-9-]*$/.test(feed?.name) ||
       typeof feed.read !== "function")) throw new Error("Confirm the additional booking and sales feeds first");
   if (!Array.isArray(reviews) || reviews.some(review => !plateKey(review?.plate) ||
-      typeof review.pdiNote !== "string" || (review.yardApproved != null && typeof review.yardApproved !== "boolean"))) {
+      typeof review.pdiNote !== "string" || (review.yardApproved != null && typeof review.yardApproved !== "boolean") ||
+      (review.yardApproved === true && !Number.isFinite(yardExpiry(review.yardApprovalExpiresAt))))) {
     throw new Error("Invalid reviewed stock decisions");
   }
   const byPlate = new Map(reviews.map(review => [plateKey(review.plate), review]));
   if (byPlate.size !== reviews.length) throw new Error("Duplicate reviewed stock decisions");
   const [inventory, bookings, sales, line, realtime, delivery, additional] = await Promise.all([
-    readColumns("StockInventory", { ...stockColumns, [rt]: rt }, [rt, "vehicleGroup"]),
+    readColumns("StockInventory", { ...stockColumns, [rt]: rt }, [rt, "vehicleGroup", "trim"]),
     readColumns("BookingReports", { plate: "Plate", status: "Status" }),
     readColumns("SalesReports", { plate: "Plate", status: "Status" }),
     readStore("line-reservations.json"),
@@ -233,12 +235,9 @@ export async function readCrmCatalogInput({ readColumns, readStore, readOriginal
   }
   for (const [name, source] of [["LINE", line], ["Realtime V2", realtime]]) {
     const modified = Date.parse(source?.storeUpdatedAt);
-    if (!Number.isFinite(modified) || modified < importedAt || modified > current) {
-      throw new Error(`${name} reservation coverage is unverified for the current stock import`);
+    if (!Number.isFinite(modified) || modified > current) {
+      throw new Error(`${name} reservation store timestamp is invalid`);
     }
-  }
-  if (Object.keys(line.byPlate ?? {}).length === 0 || !Array.isArray(realtime.queue) || realtime.queue.length === 0) {
-    throw new Error("An empty booking store requires independent coverage verification");
   }
   const updatedAt = new Date(importedAt).toISOString();
   const prices = inventory.some(row => !Object.hasOwn(row, rt)) && readOriginalRt
@@ -255,7 +254,8 @@ export async function readCrmCatalogInput({ readColumns, readStore, readOriginal
     return {
       ...row, [rt]: price,
       ...(currentReview?.conditionReview ? { conditionReview: currentReview.conditionReview } : {}),
-      ...(currentReview?.yardApproved === true && row.status === "รอขาย-ลาน" ? { saleApproved: true } : {})
+      ...(currentReview?.yardApproved === true && row.status === "รอขาย-ลาน"
+        ? { saleApproved: true, yardApprovalExpiresAt: currentReview.yardApprovalExpiresAt } : {})
     };
   });
   if (!line?.byPlate || typeof line.byPlate !== "object" || Array.isArray(line.byPlate)) {
@@ -288,6 +288,6 @@ export async function readCrmCatalogInput({ readColumns, readStore, readOriginal
   const version = createHash("sha256").update(JSON.stringify({ updatedAt, vehicles })).digest("hex");
   const marker = { version, updatedAt };
   const stock = { ...marker, total: vehicles.length, vehicles };
-  planStockEligibility(stock, marker, reconcileReservations(sources, expectedSources, now), now);
-  return { stock, marker, sources, expectedSources };
+  planStockEligibility(stock, marker, reconcileReservations(sources, expectedSources, now, coverage), now);
+  return { stock, marker, sources, expectedSources, coverage };
 }

@@ -53,7 +53,10 @@ test("dry-run command reads three snapshot files without writing to them", async
   const output = execFileSync(process.execPath, ["scripts/chatfuel-catalog-dry-run.mjs", ...paths], {
     encoding: "utf8"
   });
-  assert.equal(JSON.parse(output).totalEligible, 1);
+  const result = JSON.parse(output);
+  assert.equal(result.totalEligible, 1);
+  assert.equal(result.mode, "line-only-inspection");
+  assert.equal(result.coverageVerified, false);
   const after = await Promise.all(paths.map(async path => JSON.parse(await readFile(path, "utf8"))));
   assert.deepEqual(after, inputs);
 });
@@ -62,8 +65,28 @@ test("dry-run command reads three snapshot files without writing to them", async
 const sources = ["line", "crm-bookings", "realtime-bookings", "crm-sales", "branch-orders"]
   .map(name => ({ name, capturedAt: marker.updatedAt, complete: true, blockedPlates: [] }));
 
+function coverageFor(feeds) {
+  return {
+    inventoryReference: "fixture inventory", inventoryReviewedAt: marker.updatedAt,
+    inventoryValidUntil: new Date(now + 3600000).toISOString(),
+    channels: [
+      ...feeds.map(({ name, blockedPlates }) => ({
+        name, state: "active", blockedPlates, method: "authoritative-reconciliation",
+        reference: "fixture independent log", checkedAt: marker.updatedAt
+      })),
+      ...(!feeds.some(feed => feed.name === "legacy-realtime") ? [{
+        name: "legacy-realtime", state: "inactive", method: "authoritative-reconciliation",
+        reference: "fixture legacy audit", checkedAt: marker.updatedAt
+      }] : [])
+    ]
+  };
+}
+
 function inputFor(...vehicles) {
-  return { stock: snapshot(...vehicles), marker, sources, expectedSources: ["branch-orders"], identitySecret: identity };
+  return {
+    stock: snapshot(...vehicles), marker, sources, expectedSources: ["branch-orders"],
+    identitySecret: identity, coverage: coverageFor(sources)
+  };
 }
 
 function catalogService() {
@@ -120,6 +143,7 @@ test("reads and plans before applying; creates, updates RT and withdraws only ow
   );
   revised.sources = sources.map(source => source.name === "branch-orders"
     ? { ...source, blockedPlates: ["กข 3 กทม."] } : source);
+  revised.coverage = coverageFor(revised.sources);
   const pending = await syncCatalog(revised, service.credentials, { clock });
   assert.deepEqual(pending.counts, { create: 1, update: 1, withdraw: 2 });
   await assert.rejects(syncCatalog(revised, service.credentials, {
@@ -172,6 +196,50 @@ test("outages stop the batch and an ambiguous create is recognized on retry", as
   assert.equal(service.mutations.length, 2);
 });
 
+test("checks yard expiration again before any approved Catalog mutation", async () => {
+  const service = catalogService();
+  const input = inputFor({
+    ...base, plate: "YARD1", status: "รอขาย-ลาน", saleApproved: true,
+    yardApprovalExpiresAt: new Date(now + 1000).toISOString()
+  });
+  const dryRun = await syncCatalog(input, service.credentials, { clock });
+  assert.equal(dryRun.counts.create, 1);
+  let checks = 0;
+  await assert.rejects(syncCatalog(input, service.credentials, {
+    clock: () => checks++ === 0 ? now : now + 1000, approvedFingerprint: dryRun.fingerprint
+  }), /Yard approval expired/);
+  assert.deepEqual(service.mutations, []);
+});
+
+test("blocks mismatched or stale independent coverage even with fresh populated booking stores", async () => {
+  const service = catalogService();
+  const input = inputFor({ ...base, plate: "กข 1" });
+  input.sources = sources.map(source => source.name === "line" ? { ...source, blockedPlates: ["กข 1"] } : source);
+  await assert.rejects(syncCatalog(input, service.credentials, { clock }), /differs from independent/);
+  input.coverage = coverageFor(input.sources);
+  input.coverage.channels[0].checkedAt = new Date(now - 16 * 60_000).toISOString();
+  await assert.rejects(syncCatalog(input, service.credentials, { clock }), /lacks verified independent coverage/);
+  input.coverage = coverageFor(input.sources);
+  input.coverage.channels.at(-1).state = "active";
+  await assert.rejects(syncCatalog(input, service.credentials, { clock }), /lacks verified independent coverage/);
+  assert.deepEqual(service.mutations, []);
+});
+
+test("allows verified empty LINE and excludes a reservation independently reconciled in active Legacy", async () => {
+  const service = catalogService();
+  const input = inputFor({ ...base, plate: "กข 1" }, { ...base, plate: "กข 2" });
+  input.expectedSources = ["branch-orders", "legacy-realtime"];
+  input.sources = [...sources, {
+    name: "legacy-realtime", capturedAt: marker.updatedAt, complete: true, blockedPlates: ["กข 1"]
+  }];
+  input.coverage = coverageFor(input.sources);
+  const result = await syncCatalog(input, service.credentials, { clock });
+  assert.equal(result.totalEligible, 1);
+  assert.deepEqual(result.blockedByFeed, { "legacy-realtime": 1 });
+  delete input.coverage.inventoryValidUntil;
+  await assert.rejects(syncCatalog(input, service.credentials, { clock }), /Independent coverage/);
+});
+
 test("read-only plan command returns just counts and a fingerprint for a local export", async t => {
   const directory = await mkdtemp(join(tmpdir(), "bigcar-catalog-plan-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
@@ -194,7 +262,10 @@ test("packages internal PDI separately from booking text and rejects a missing o
   const files = {
     "stock-snapshot": snapshot({ ...base, plate: "กข 1", pdiNote: "private text" }),
     "stock-snapshot-version": { ...marker, sourceName: "private name" },
-    channels: { expectedSources: ["branch-orders"] },
+    channels: {
+      expectedSources: ["branch-orders"],
+      coverage: coverageFor(sources.map(source => source.name === "line" ? { ...source, blockedPlates: ["กข 6"] } : source))
+    },
     "line-reservations": line,
     ...Object.fromEntries(sources.filter(source => source.name !== "line").map(source => [source.name, source]))
   };

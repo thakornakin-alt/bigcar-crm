@@ -1,5 +1,6 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { plan } from "./chatfuel-catalog-dry-run.mjs";
+import { yardExpiry } from "./chatfuel-catalog-recommend.mjs";
 
 const endpoint = "https://panel.chatfuel.com/graphql";
 const currency = "THB";
@@ -32,12 +33,49 @@ function managedInventory(catalog, secret) {
   return managed;
 }
 
-export function reconcileReservations(sources, expectedSources, now) {
+function freshCoverage(value, now) {
+  const time = Date.parse(value);
+  return Number.isFinite(time) && time <= now && now - time <= maxReservationAge;
+}
+
+function plateSet(values) {
+  if (!Array.isArray(values) || values.some(plate => typeof plate !== "string" || !plate.trim())) {
+    throw new Error("Coverage evidence requires a list of registrations");
+  }
+  return new Set(values.map(plate => plate.trim().normalize("NFKC").toUpperCase()
+    .replace(/\s*(?:กทม\.?|กรุงเทพ(?:มหานคร)?)\s*$/i, "").replace(/[.\-_/\\\s]+/g, "")));
+}
+
+export function reconcileReservations(sources, expectedSources, now, coverage) {
   if (!Array.isArray(sources) || !Array.isArray(expectedSources) ||
       expectedSources.some(source => typeof source !== "string" || !source.trim())) {
     throw new Error("Reservation and sales sources must be configured");
   }
   const required = new Set([...requiredSources, ...expectedSources]);
+  const absentLegacy = !required.has("legacy-realtime");
+  const inventoryReviewedAt = Date.parse(coverage?.inventoryReviewedAt);
+  const inventoryValidUntil = Date.parse(coverage?.inventoryValidUntil);
+  if (!coverage || typeof coverage.inventoryReference !== "string" || !coverage.inventoryReference.trim() ||
+      !Number.isFinite(inventoryReviewedAt) || inventoryReviewedAt > now || !(inventoryValidUntil > now) ||
+      !Array.isArray(coverage.channels)) {
+    throw new Error("Independent coverage evidence is required");
+  }
+  const evidence = new Map(coverage.channels.map(channel => [channel?.name, channel]));
+  if (evidence.size !== coverage.channels.length || evidence.size !== required.size + Number(absentLegacy)) {
+    throw new Error("Coverage evidence has missing or duplicate channels");
+  }
+  const checkEvidence = (name, state) => {
+    const item = evidence.get(name);
+    const checked = Date.parse(item?.checkedAt);
+    const timely = state === "active" ? freshCoverage(item?.checkedAt, now)
+      : Number.isFinite(checked) && checked >= inventoryReviewedAt && checked <= now;
+    if (item?.state !== state || item.method !== "authoritative-reconciliation" ||
+        typeof item.reference !== "string" || !item.reference.trim() || !timely) {
+      throw new Error("A channel lacks verified independent coverage");
+    }
+    return item;
+  };
+  if (absentLegacy) checkEvidence("legacy-realtime", "inactive");
   const supplied = new Map(sources.map(source => [source?.name, source]));
   if (supplied.size !== sources.length || supplied.size !== required.size) {
     throw new Error("Reservation and sales sources do not match the configured channels");
@@ -50,6 +88,11 @@ export function reconcileReservations(sources, expectedSources, now) {
         time > now || now - time > maxReservationAge || !Array.isArray(source.blockedPlates) ||
         source.blockedPlates.some(plate => typeof plate !== "string" || !plate.trim())) {
       throw new Error("A reservation or sales source is missing, stale, or incomplete");
+    }
+    const actual = plateSet(source.blockedPlates);
+    const confirmed = plateSet(checkEvidence(name, "active").blockedPlates);
+    if (actual.size !== confirmed.size || [...actual].some(plate => !confirmed.has(plate))) {
+      throw new Error("A booking or sales feed differs from independent coverage evidence");
     }
     for (const plate of source.blockedPlates) entries.push({ active: true, plateNormalized: plate, source: name });
   }
@@ -100,7 +143,8 @@ export function planCatalogChanges(snapshot, marker, reservations, managed, iden
       isAvailable: true
     };
 
-    if (!current) actions.push({ kind: "create", identity, product });
+    const expiry = vehicle.yardApprovalExpiresAt ? { expiresAt: vehicle.yardApprovalExpiresAt } : {};
+    if (!current) actions.push({ kind: "create", identity, product, ...expiry });
     else if (
       current.title !== product.title ||
       current.description !== product.description ||
@@ -108,7 +152,7 @@ export function planCatalogChanges(snapshot, marker, reservations, managed, iden
       current.price?.currency !== currency ||
       Number(current.price?.amount) !== vehicle.priceTHB
     ) {
-      actions.push({ kind: "update", identity, itemID: current.id, product });
+      actions.push({ kind: "update", identity, itemID: current.id, product, ...expiry });
     }
   }
 
@@ -196,11 +240,11 @@ export async function sendCatalogAction(action, { botID, ...credentials }) {
 }
 
 function prepareSync(input, botID, current, now) {
-  const { stock, marker, sources, expectedSources, identitySecret } = input;
+  const { stock, marker, sources, expectedSources, identitySecret, coverage } = input;
   if (typeof identitySecret !== "string" || identitySecret.length < 32) {
     throw new Error("Catalog identity secret is required");
   }
-  const reservations = reconcileReservations(sources, expectedSources, now);
+  const reservations = reconcileReservations(sources, expectedSources, now, coverage);
   const { actions, totalEligible, totalInput, excluded, statusBreakdown, blockedByFeed,
     conditionReviewPending, withMaterialDefects } = planCatalogChanges(
     stock, marker, reservations, managedInventory(current, identitySecret), identitySecret, now
@@ -232,10 +276,13 @@ export async function syncCatalog(input, credentials, { approvedFingerprint, clo
   if (approvedFingerprint === undefined) return summary;
   if (approvedFingerprint !== summary.fingerprint) throw new Error("Catalog plan changed. Review a new dry run.");
 
-  const { stock, marker, sources, expectedSources } = input;
+  const { stock, marker, sources, expectedSources, coverage } = input;
   for (const action of actions) {
     const actionTime = clock();
-    reconcileReservations(sources, expectedSources, actionTime);
+    reconcileReservations(sources, expectedSources, actionTime, coverage);
+    if (action.expiresAt && yardExpiry(action.expiresAt) <= actionTime) {
+      throw new Error("Yard approval expired. Review a new dry run.");
+    }
     if (actionTime - now > maxReservationAge || actionTime - Date.parse(marker.updatedAt) > 48 * 3600_000 ||
         actionTime - Date.parse(stock.updatedAt) > 48 * 3600_000) {
       throw new Error("Stock snapshot is no longer current. Run a fresh dry run.");

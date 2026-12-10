@@ -5,7 +5,7 @@ import { planStockEligibility, reconcileReservations, requiredSources } from "./
 
 const stockFields = [
   "plate", "status", "brand", "model", "year", "mileage", "color", "gear",
-  "parkingLocation", "ราคาเสนอขายRT", "pdiNote", "vehicleGroup", "engineDisplacement", "saleApproved"
+  "parkingLocation", "ราคาเสนอขายRT", "pdiNote", "vehicleGroup", "trim", "engineDisplacement", "saleApproved", "yardApprovalExpiresAt"
 ];
 
 async function readJson(path) {
@@ -54,13 +54,14 @@ export async function buildStockPackage(directory, now = () => Date.now()) {
   }));
   const stock = projectStock(rawStock);
   const capturedAt = now();
-  const reservations = reconcileReservations(sources, manifest.expectedSources, capturedAt);
+  const reservations = reconcileReservations(sources, manifest.expectedSources, capturedAt, manifest.coverage);
   planStockEligibility(stock, marker, reservations, capturedAt);
   return {
     stock,
     marker: { version: marker.version, updatedAt: marker.updatedAt },
     sources,
-    expectedSources: manifest.expectedSources
+    expectedSources: manifest.expectedSources,
+    coverage: manifest.coverage
   };
 }
 

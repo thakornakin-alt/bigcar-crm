@@ -12,12 +12,13 @@ const testJwt = role => "header." + Buffer.from(JSON.stringify({
 })).toString("base64url") + ".test-signature";
 const scope = {
   spreadsheetID: "test-sheet", sheetsToken: "test-sheet-token",
-  supabaseOrigin: "https://test.supabase.co", supabaseKey: "sb_publishable_test", supabaseReadToken: testJwt("authenticated")
+  supabaseOrigin: "https://test.supabase.co", supabaseKey: "sb_publishable_test", supabaseReadToken: testJwt("bigcar_catalog_reader")
 };
 const response = data => ({ ok: true, json: async () => data });
 
 test("fetches only selected Google Sheet columns and scoped store key with GET", async () => {
   assert.throws(() => createCrmReaders({ ...scope, supabaseReadToken: testJwt("service_role") }), /Scoped/);
+  assert.throws(() => createCrmReaders({ ...scope, supabaseReadToken: testJwt("authenticated") }), /Scoped/);
   assert.throws(() => createCrmReaders({ ...scope, supabaseKey: "sb_secret_fixture" }), /Scoped/);
   const reads = [];
   const readers = createCrmReaders({
@@ -98,7 +99,18 @@ test("combines booked and sold plates with current stock in memory, refusing inc
       SalesReports: [{ plate: "กข 5", status: "draft" }]
     })[sheet],
     readStore: async name => stores[name],
-    extraFeeds: []
+    extraFeeds: [],
+    coverage: {
+      inventoryReference: "fixture channel inventory", inventoryReviewedAt: new Date(now).toISOString(),
+      inventoryValidUntil: new Date(now + 3600000).toISOString(),
+      channels: Object.entries({
+        line: ["กข2"], "realtime-bookings": ["กข3"], "crm-bookings": ["กข4"], "crm-sales": ["กข5"],
+        "legacy-realtime": null
+      }).map(([name, blockedPlates]) => ({
+        name, blockedPlates, state: blockedPlates ? "active" : "inactive", method: "authoritative-reconciliation",
+        reference: "fixture authoritative source", checkedAt: new Date(now).toISOString()
+      }))
+    }
   };
   const clock = () => now;
   const input = await readCrmCatalogInput(options, clock);
@@ -121,8 +133,12 @@ test("combines booked and sold plates with current stock in memory, refusing inc
   await assert.rejects(readCrmCatalogInput(options, clock), /explicit RT/);
   stock[0]["ราคาเสนอขายRT"] = 400000;
   stores["line-reservations.json"].byPlate = {};
-  await assert.rejects(readCrmCatalogInput(options, clock), /empty booking store/);
+  await assert.rejects(readCrmCatalogInput(options, clock), /differs from independent/);
   stores["line-reservations.json"].byPlate = { active: { active: true, plateNormalized: "กข2" } };
   stores["realtime-booking-v2.json"].storeUpdatedAt = "2026-07-14T07:00:00Z";
-  await assert.rejects(readCrmCatalogInput(options, clock), /Realtime V2 reservation coverage is unverified/);
+  assert.equal((await readCrmCatalogInput(options, clock)).sources.find(source => source.name === "realtime-bookings").blockedPlates.length, 1);
+  await assert.rejects(readCrmCatalogInput({ ...options, coverage: undefined }, clock), /Independent coverage/);
+  await assert.rejects(readCrmCatalogInput({
+    ...options, coverage: { ...options.coverage, channels: options.coverage.channels.slice(0, -1) }
+  }, clock), /missing or duplicate channels/);
 });

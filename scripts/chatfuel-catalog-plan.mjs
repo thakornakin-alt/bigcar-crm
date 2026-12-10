@@ -33,6 +33,7 @@ try {
     }));
     stockPackage = await readCrmCatalogInput({
       ...readers, extraFeeds,
+      coverage: JSON.parse((await readFile(env.CATALOG_CHANNEL_COVERAGE, "utf8")).replace(/^\uFEFF/, "")),
       reviews: env.CATALOG_REVIEWED_CONDITIONS
         ? JSON.parse((await readFile(env.CATALOG_REVIEWED_CONDITIONS, "utf8")).replace(/^\uFEFF/, "")) : [],
       readOriginalRt: createOriginalRtReader({ readStore: readers.readStore, gmailToken: env.CATALOG_GMAIL_READ_TOKEN })
@@ -52,8 +53,8 @@ try {
   const summary = summarizeCatalogPlan({ ...stockPackage, identitySecret }, botID, catalog);
   if (query) {
     const now = Date.now();
-    const { stock, marker, sources, expectedSources } = stockPackage;
-    const reservations = reconcileReservations(sources, expectedSources, now);
+    const { stock, marker, sources, expectedSources, coverage } = stockPackage;
+    const reservations = reconcileReservations(sources, expectedSources, now, coverage);
     const { products } = planStockEligibility(stock, marker, reservations, now);
     summary.customerSearch = searchCatalogStock(products, query.startsWith("{") ? JSON.parse(query) : query);
   }

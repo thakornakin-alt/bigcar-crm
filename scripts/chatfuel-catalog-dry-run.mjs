@@ -20,7 +20,7 @@ export function plan(snapshot,marker,reservations,now=Date.now(),projectProduct)
  for(const v of snapshot.vehicles){
   const plate=key(v.plate);
   const status=norm(v.status);
-  if(!stockMayBeOffered(v)){
+  if(!stockMayBeOffered(v,now)){
    excluded.status++;
    if(/ประมูล/.test(status))statusBreakdown.auction++;
    else if(/ขายแล้ว|ส่งมอบ/.test(status))statusBreakdown.sold++;
@@ -38,8 +38,9 @@ export function plan(snapshot,marker,reservations,now=Date.now(),projectProduct)
   const customerDisplay={brand,model,plate:norm(v.plate),year,mileage,color,gear,parkingLocation:branch,priceTHB:price};
   const condition=conditionForStock(v.pdiNote,v.conditionReview);
   products.push(projectProduct ? projectProduct({
-   ...customerDisplay,stockKey:plate,customerDisplay,vehicleGroup:norm(v.vehicleGroup),
-   engineDisplacement:v.engineDisplacement,...condition
+   ...customerDisplay,stockKey:plate,customerDisplay,vehicleGroup:norm(v.vehicleGroup),trim:norm(v.trim),
+   engineDisplacement:v.engineDisplacement,...condition,
+   ...(status==="รอขาย-ลาน"?{yardApprovalExpiresAt:v.yardApprovalExpiresAt}:{})
   }) : { ...customerDisplay, materialDefects:condition.materialDefects, conditionReviewPending:condition.conditionReviewPending });
  }
  return {mode:"dry-run",snapshotVersion:marker.version,snapshotUpdatedAt:marker.updatedAt,totalInput:snapshot.total,totalEligible:products.length,excluded,statusBreakdown,blockedByFeed:Object.fromEntries(blockedByFeed),products,warning:"Preview only. No Chatfuel writes. Reconcile all current booking/sales sources and confirm freshness before publishing."};
@@ -49,6 +50,8 @@ if(process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href){
     const paths=process.argv.slice(2);
     if(paths.length!==3)throw new Error("Three input JSON files required: snapshot, marker, reservations.");
     const inputs=await Promise.all(paths.map(async p=>JSON.parse(await readFile(p,"utf8"))));
-    process.stdout.write(JSON.stringify(plan(...inputs),null,2)+"\n");
+    process.stdout.write(JSON.stringify({
+      ...plan(...inputs), mode:"line-only-inspection", coverageVerified:false
+    },null,2)+"\n");
   }catch{console.error("Dry run refused. Check the input files, snapshot freshness, and reservation export.");process.exitCode=1}
 }

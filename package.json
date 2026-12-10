@@ -20,6 +20,7 @@
     "xlsx": "^0.18.5"
   },
   "devDependencies": {
+    "@electric-sql/pglite": "0.6.3",
     "@types/node": "25.8.0",
     "@types/react": "19.2.14",
     "autoprefixer": "^10.4.19",
