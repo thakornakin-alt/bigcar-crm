@@ -1,0 +1,235 @@
+import { createHmac, timingSafeEqual } from "node:crypto";
+import { plan } from "./chatfuel-catalog-dry-run.mjs";
+
+const endpoint = "https://panel.chatfuel.com/graphql";
+const currency = "THB";
+const requiredSources = ["line", "crm-bookings", "realtime-bookings", "crm-sales"];
+const maxReservationAge = 15 * 60 * 1000;
+
+function digest(secret, value) {
+  return createHmac("sha256", secret).update(value).digest("hex").slice(0, 24);
+}
+
+function catalogIdentity(secret, stockKey) {
+  const key = digest(secret, `stock:${stockKey}`);
+  return `${key}-${digest(secret, `catalog:${key}`)}`;
+}
+
+function managedInventory(catalog, secret) {
+  const managed = new Map();
+  for (const item of catalog) {
+    if (item?.__typename !== "GoodsProduct") continue;
+    const marker = typeof item.title === "string" && item.title.match(/ \[BC-([a-f0-9]{24})-([a-f0-9]{24})\]$/);
+    if (!marker) continue;
+    const [, key, signature] = marker;
+    if (!timingSafeEqual(Buffer.from(signature), Buffer.from(digest(secret, `catalog:${key}`)))) continue;
+    const identity = `${key}-${signature}`;
+    if (managed.has(identity) || !Array.isArray(item.images) || item.images.some(image => !image?.id)) {
+      throw new Error("Catalog contains an ambiguous managed product");
+    }
+    managed.set(identity, { ...item, imageIDs: item.images.map(image => image.id) });
+  }
+  return managed;
+}
+
+function reconcileReservations(sources, expectedSources, now) {
+  if (!Array.isArray(sources) || !Array.isArray(expectedSources) ||
+      expectedSources.some(source => typeof source !== "string" || !source.trim())) {
+    throw new Error("Reservation and sales sources must be configured");
+  }
+  const required = new Set([...requiredSources, ...expectedSources]);
+  const supplied = new Map(sources.map(source => [source?.name, source]));
+  if (supplied.size !== sources.length || supplied.size !== required.size) {
+    throw new Error("Reservation and sales sources do not match the configured channels");
+  }
+  const entries = [];
+  for (const name of required) {
+    const source = supplied.get(name);
+    const time = Date.parse(source?.capturedAt);
+    if (!source || source.complete !== true || !Number.isFinite(time) ||
+        time > now || now - time > maxReservationAge || !Array.isArray(source.blockedPlates) ||
+        source.blockedPlates.some(plate => typeof plate !== "string" || !plate.trim())) {
+      throw new Error("A reservation or sales source is missing, stale, or incomplete");
+    }
+    entries.push(...source.blockedPlates);
+  }
+  return { byPlate: Object.fromEntries(entries.map((plate, index) => [
+    index, { active: true, plateNormalized: plate }
+  ])) };
+}
+
+// managed maps signed Catalog identities to products owned by this integration.
+// Build the plan with an approved RT export and a reconciled reservation export.
+export function planCatalogChanges(snapshot, marker, reservations, managed, identitySecret, now = Date.now()) {
+  if (typeof identitySecret !== "string" || identitySecret.length < 32) {
+    throw new Error("Catalog identity secret is required");
+  }
+  if (!(managed instanceof Map) || [...managed.values()].some(item => !item?.id) ||
+      new Set([...managed.values()].map(item => item.id)).size !== managed.size) {
+    throw new Error("Invalid managed Catalog inventory");
+  }
+
+  const rtSnapshot = {
+    ...snapshot,
+    vehicles: Array.isArray(snapshot?.vehicles) ? snapshot.vehicles.map(vehicle => {
+      if (String(vehicle?.status ?? "").trim().normalize("NFKC") === "รอขาย") {
+        if (!Object.hasOwn(vehicle, "ราคาเสนอขายRT")) throw new Error("RT price column is missing from the stock export");
+        if (!Object.hasOwn(vehicle, "pdiNote")) throw new Error("PDI note column is missing from the stock export");
+      }
+      return vehicle && { ...vehicle, salePrice: vehicle["ราคาเสนอขายRT"] };
+    }) : null
+  };
+  const eligibility = plan(rtSnapshot, marker, reservations, now, vehicle => vehicle);
+  const sourceByKey = new Map(eligibility.products.map(product => [
+    catalogIdentity(identitySecret, product.stockKey), product
+  ]));
+  const actions = [];
+
+  for (const [identity, current] of managed) {
+    if (!sourceByKey.has(identity)) actions.push({ kind: "withdraw", identity, itemID: current.id });
+  }
+
+  for (const [identity, vehicle] of sourceByKey) {
+    const current = managed.get(identity);
+    const product = {
+      title: `${vehicle.brand} ${vehicle.model} [BC-${identity}]`,
+      description: [
+        `ปีจด ${vehicle.year}`,
+        `เลขไมล์ ${vehicle.mileage} กม.`,
+        `สี ${vehicle.color || "สอบถาม"}`,
+        `เกียร์ ${vehicle.gear || "สอบถาม"}`,
+        "โปรดยืนยันสถานะและสภาพรถกับทีมขายก่อนจอง"
+      ].join(" | "),
+      price: { amount: String(vehicle.priceTHB), currency },
+      images: current?.imageIDs ?? [],
+      isAvailable: true
+    };
+
+    if (!current) actions.push({ kind: "create", identity, product });
+    else if (
+      current.title !== product.title ||
+      current.description !== product.description ||
+      current.isAvailable !== true ||
+      current.price?.currency !== currency ||
+      Number(current.price?.amount) !== vehicle.priceTHB
+    ) {
+      actions.push({ kind: "update", identity, itemID: current.id, product });
+    }
+  }
+
+  return { actions, totalEligible: eligibility.totalEligible, excluded: eligibility.excluded };
+}
+
+const operations = {
+  read: {
+    field: "bot",
+    query: `query ReadCatalog($botID: BotID!) {
+      bot(id: $botID) {
+        id
+        goodsCatalog {
+          __typename
+          ... on GoodsProduct { id title description isAvailable price { amount currency } images { id } }
+        }
+      }
+    }`
+  },
+  create: {
+    field: "goodsProductCreate",
+    query: `mutation CatalogCreate($botID: BotID!, $product: GoodsProductInput!) {
+      goodsProductCreate(botID: $botID, product: $product) { id }
+    }`
+  },
+  update: {
+    field: "goodsProductUpdate",
+    query: `mutation CatalogUpdate($botID: BotID!, $itemID: GoodsItemID!, $product: GoodsProductInput!) {
+      goodsProductUpdate(botID: $botID, itemID: $itemID, product: $product) { id }
+    }`
+  },
+  withdraw: {
+    field: "goodsProductDelete",
+    query: `mutation CatalogWithdraw($botID: BotID!, $itemID: GoodsItemID!) {
+      goodsProductDelete(botID: $botID, itemID: $itemID) { id }
+    }`
+  }
+};
+
+async function requestCatalog(operation, variables, { token, fetchImpl = fetch }) {
+  if (!variables.botID || !token) throw new Error("Catalog credentials are required");
+  try {
+    const response = await fetchImpl(endpoint, {
+      method: "POST",
+      redirect: "error",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ query: operation.query, variables }),
+      signal: AbortSignal.timeout(15_000)
+    });
+    const payload = response.ok ? await response.json() : null;
+    if (!payload || payload.errors?.length || !payload.data?.[operation.field]?.id) {
+      throw new Error("Catalog operation failed");
+    }
+    return payload.data[operation.field];
+  } catch {
+    throw new Error("Chatfuel Catalog request failed. Verify the Catalog state before retrying.");
+  }
+}
+
+export async function readCatalog({ botID, ...credentials }) {
+  const bot = await requestCatalog(operations.read, { botID }, credentials);
+  if (bot.id !== botID || !Array.isArray(bot.goodsCatalog)) throw new Error("Invalid Catalog response");
+  return bot.goodsCatalog;
+}
+
+export async function sendCatalogAction(action, { botID, ...credentials }) {
+  if (!Object.hasOwn(operations, action?.kind) || action.kind === "read" ||
+      (action.kind !== "create" && !action.itemID) ||
+      (action.kind !== "withdraw" && !action.product)) {
+    throw new Error("A valid Catalog action is required");
+  }
+  const variables = { botID };
+  if (action.kind !== "create") variables.itemID = action.itemID;
+  if (action.kind !== "withdraw") variables.product = action.product;
+  return (await requestCatalog(operations[action.kind], variables, credentials)).id;
+}
+
+function prepareSync(input, botID, current, now) {
+  const { stock, marker, sources, expectedSources, identitySecret } = input;
+  if (typeof identitySecret !== "string" || identitySecret.length < 32) {
+    throw new Error("Catalog identity secret is required");
+  }
+  const reservations = reconcileReservations(sources, expectedSources, now);
+  const { actions, totalEligible, excluded } = planCatalogChanges(
+    stock, marker, reservations, managedInventory(current, identitySecret), identitySecret, now
+  );
+  const fingerprint = createHmac("sha256", identitySecret).update(JSON.stringify({
+    botID, version: marker.version, actions: [...actions].sort((left, right) => left.identity.localeCompare(right.identity))
+  })).digest("hex");
+  const counts = { create: 0, update: 0, withdraw: 0 };
+  for (const action of actions) counts[action.kind]++;
+  return { actions, summary: { fingerprint, counts, totalEligible, excluded } };
+}
+
+export function summarizeCatalogPlan(input, botID, current, now = Date.now()) {
+  return prepareSync(input, botID, current, now).summary;
+}
+
+// By default the only network call is a Catalog query. Callers that are authorized
+// to publish can pass the fingerprint of the reviewed plan. No automatic write retry.
+export async function syncCatalog(input, credentials, { approvedFingerprint, clock = Date.now } = {}) {
+  const current = await readCatalog(credentials);
+  const now = clock();
+  const { actions, summary } = prepareSync(input, credentials.botID, current, now);
+  if (approvedFingerprint === undefined) return summary;
+  if (approvedFingerprint !== summary.fingerprint) throw new Error("Catalog plan changed. Review a new dry run.");
+
+  const { stock, marker, sources, expectedSources } = input;
+  for (const action of actions) {
+    const actionTime = clock();
+    reconcileReservations(sources, expectedSources, actionTime);
+    if (actionTime - now > maxReservationAge || actionTime - Date.parse(marker.updatedAt) > 48 * 3600_000 ||
+        actionTime - Date.parse(stock.updatedAt) > 48 * 3600_000) {
+      throw new Error("Stock snapshot is no longer current. Run a fresh dry run.");
+    }
+    await sendCatalogAction(action, credentials);
+  }
+  return summary;
+}

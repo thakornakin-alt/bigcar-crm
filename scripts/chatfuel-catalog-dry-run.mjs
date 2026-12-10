@@ -4,7 +4,7 @@
 // This tool does not establish that other booking channels are up to date.
 import { readFile } from "node:fs/promises";
 import { pathToFileURL } from "node:url";
-export function plan(snapshot,marker,reservations,now=Date.now()){
+export function plan(snapshot,marker,reservations,now=Date.now(),projectProduct){
  const norm=v=>String(v??"").trim().normalize("NFKC");
  const key=v=>norm(v).toUpperCase().replace(/\s*(?:กทม\.?|กรุงเทพ(?:มหานคร)?)\s*$/i,"").replace(/[.\-_/\\\s]+/g,"");
  const numeric=v=>{const s=norm(v).replace(/,/g,"");return /^\d+$/.test(s)&&Number.isSafeInteger(Number(s))?Number(s):null};
@@ -23,7 +23,11 @@ export function plan(snapshot,marker,reservations,now=Date.now()){
   const price=numeric(v.salePrice),mileage=numeric(v.mileage);
   const brand=norm(v.brand),model=norm(v.model),year=norm(v.year),branch=norm(v.parkingLocation),color=norm(v.color),gear=norm(v.gear);
   if(price===null||price<=0||mileage===null||!brand||!model||!year||!branch){excluded.incomplete++;continue}
-  products.push({stockKey:plate,title:`RDD | ${brand} ${model} | ${norm(v.plate)}`,description:`ปีจด ${year} | เลขไมล์ ${mileage} กม. | สี ${color||"สอบถาม"} | เกียร์ ${gear||"สอบถาม"} | สาขา ${branch} | ตรวจสอบสถานะและสภาพรถกับทีมขายก่อนจอง ไม่ใช่การรับรองว่าไม่เคยชน`,priceTHB:price,images:[],availableAtSnapshot:true});
+  if (projectProduct) {
+   products.push(projectProduct({stockKey:plate,brand,model,year,mileage,color,gear,priceTHB:price}));
+  } else {
+   products.push({stockKey:plate,title:`RDD | ${brand} ${model} | ${norm(v.plate)}`,description:`ปีจด ${year} | เลขไมล์ ${mileage} กม. | สี ${color||"สอบถาม"} | เกียร์ ${gear||"สอบถาม"} | สาขา ${branch} | ตรวจสอบสถานะและสภาพรถกับทีมขายก่อนจอง ไม่ใช่การรับรองว่าไม่เคยชน`,priceTHB:price,images:[],availableAtSnapshot:true});
+  }
  }
  return {mode:"dry-run",snapshotVersion:marker.version,snapshotUpdatedAt:marker.updatedAt,totalInput:snapshot.total,totalEligible:products.length,excluded,products,warning:"Preview only. No Chatfuel writes. Reconcile all current booking/sales sources and confirm freshness before publishing."};
 }
@@ -33,5 +37,5 @@ if(process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href){
     if(paths.length!==3)throw new Error("Three input JSON files required: snapshot, marker, reservations.");
     const inputs=await Promise.all(paths.map(async p=>JSON.parse(await readFile(p,"utf8"))));
     process.stdout.write(JSON.stringify(plan(...inputs),null,2)+"\n");
-  }catch(e){console.error("Dry run refused:",e.message);process.exitCode=1}
+  }catch{console.error("Dry run refused. Check the input files, snapshot freshness, and reservation export.");process.exitCode=1}
 }
