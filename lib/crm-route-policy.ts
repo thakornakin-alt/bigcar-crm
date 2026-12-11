@@ -2,7 +2,7 @@ export type RouteAccess = "public" | "authenticated" | "admin" | "external";
 
 const PUBLIC_PAGES = [
   "/", "/auth", "/register", "/forgot-password", "/reset-password", "/cars", "/articles", "/contact", "/showroom", "/locations",
-  "/why-us", "/lease-return-cars"
+  "/why-us", "/lease-return-cars", "/privacy", "/terms"
 ];
 
 const ADMIN_PAGES = ["/admin"];
