@@ -25,6 +25,23 @@ The proposed runner lives in the existing CRM backend. It reuses its JSON Store 
 3. Audit the existing Preview targets for `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY`. Scope metadata confirms that both are currently assigned to Production and Preview. Assign Preview a separate non-production backend or fixture configuration before removing its Production credential access, and validate the new Preview. Review previously deployed Preview builds and coordinate any necessary key rotation with the existing CRM owner. The feature gate protects the Catalog worker, while Preview scope controls whether other CRM code can receive the credential.
 4. For the separately approved release, set `CATALOG_SERVER_DRY_RUN` to `manual` for Production only. After the authorized deployment and approval to record job status, sign in as a CRM Admin and run one check. Review the counts and expiry in `/admin/chatfuel-catalog`. Continue verifying availability in the CRM before accepting a booking.
 
+If the Editor token only exists in Windows DPAPI, use the same Windows user that created it. After verifying the Vercel CLI is signed in and linked to `bigcar-crm`, run this once after approval. It passes the token to the CLI over standard input without printing it or saving a plaintext file. Use Vercel CLI 59.6 or later for `--type secret`.
+
+```powershell
+$vault = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'BigCarCRM\Chatfuel'
+$tokenFile = Join-Path $vault '6b159498d7ad5107333bc747.dpapi'
+$editor = ConvertTo-SecureString -String ([IO.File]::ReadAllText($tokenFile))
+$pointer = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($editor)
+try {
+  [Runtime.InteropServices.Marshal]::PtrToStringBSTR($pointer) |
+    vercel env add CATALOG_SERVER_EDITOR_TOKEN production --type secret
+  if ($LASTEXITCODE -ne 0) { throw 'Vercel did not save the Editor credential.' }
+} finally {
+  [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($pointer)
+  $editor.Dispose()
+}
+```
+
 [Google OAuth web server flow](https://developers.google.com/identity/protocols/oauth2/web-server) · [Vercel Config and Secret variables](https://vercel.com/docs/environment-variables/sensitive-environment-variables) · [Supabase API keys](https://supabase.com/docs/guides/api/api-keys)
 
 ## Verification, costs and rollback
