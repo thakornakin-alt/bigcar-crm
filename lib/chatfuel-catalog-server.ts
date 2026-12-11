@@ -10,8 +10,12 @@ import { claimCatalogJob, emptyCatalogJob, finishCatalogJob, queueCatalogJob,
 const key = "chatfuel-catalog-dry-run.json";
 
 export function catalogServerEnabled() {
-  return process.env.VERCEL_ENV === "production" && process.env.CATALOG_SERVER_DRY_RUN === "1" &&
+  return process.env.VERCEL_ENV === "production" && ["manual", "1"].includes(process.env.CATALOG_SERVER_DRY_RUN || "") &&
     jsonStoreInfo().provider === "supabase";
+}
+
+export function catalogServerEventsEnabled() {
+  return catalogServerEnabled() && process.env.CATALOG_SERVER_DRY_RUN === "1";
 }
 
 async function changeJob(update: (job: CatalogJob) => CatalogJob | null) {
@@ -41,8 +45,8 @@ async function runQueuedCatalogPlan() {
   await changeJob(job => finishCatalogJob(job, claimed, result, Date.now()));
 }
 
-export function deferCatalogRefresh(prepare?: () => Promise<void>, periodic = false) {
-  if (!catalogServerEnabled()) return;
+export function deferCatalogRefresh(prepare?: () => Promise<void>, periodic = false, manual = false) {
+  if (manual ? !catalogServerEnabled() : !catalogServerEventsEnabled()) return;
   try {
     waitUntil((async () => {
       if (prepare) await prepare();

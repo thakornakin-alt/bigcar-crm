@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import XLSX from "xlsx";
+import * as XLSX from "xlsx";
 import { planStockEligibility, reconcileReservations } from "./chatfuel-catalog-preview.mjs";
 import { yardExpiry } from "./chatfuel-catalog-recommend.mjs";
 

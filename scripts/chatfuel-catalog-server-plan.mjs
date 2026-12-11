@@ -1,4 +1,4 @@
-import XLSX from "xlsx";
+import * as XLSX from "xlsx";
 import { createHash } from "node:crypto";
 import { summarizeServerCatalogPlan, planCatalogPause } from "./chatfuel-catalog-preview.mjs";
 

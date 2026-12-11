@@ -9,7 +9,7 @@ import test from "node:test";
 
 const authSecret = "booking-delivery-auth-compatibility-test-secret";
 
-function sessionToken(sessionVersion = 1) {
+function sessionToken(sessionVersion = 1, role = "sales") {
   const now = Date.now();
   const user = {
     id: "USER-TEST",
@@ -23,7 +23,7 @@ function sessionToken(sessionVersion = 1) {
     avatarUrl: "",
     position: "Sales",
     branch: "",
-    role: "sales",
+    role,
     locked: false,
     createdAt: "",
     updatedAt: ""
@@ -54,6 +54,11 @@ async function startServer(authEnforcement, dataDir) {
       BIG_CAR_DATA_DIR: dataDir,
       BIG_CAR_STORE_PROVIDER: "json",
       DATA_PROVIDER: "json",
+      SUPABASE_URL: "",
+      SUPABASE_SERVICE_ROLE_KEY: "",
+      GOOGLE_APPS_SCRIPT_URL: "",
+      CATALOG_SERVER_DRY_RUN: "manual",
+      VERCEL_ENV: "preview",
       RDD_AUTH_ENFORCEMENT_ENABLED: String(authEnforcement)
     },
     stdio: ["ignore", "pipe", "pipe"]
@@ -67,7 +72,7 @@ async function startServer(authEnforcement, dataDir) {
     if (child.exitCode !== null) throw new Error(`Next server exited before readiness:\n${output}`);
     try {
       await fetch(`${baseUrl}/robots.txt`);
-      return { baseUrl, child };
+      return { baseUrl, child, output: () => output };
     } catch {
       await new Promise((resolve) => setTimeout(resolve, 250));
     }
@@ -114,15 +119,15 @@ test("Booking Delivery GET remains rollback-safe while write auth stays enforced
     try {
       await t.test("flag=false + anonymous GET + scope=all succeeds", async () => {
         const response = await fetch(`${disabled.baseUrl}/api/booking-delivery?scope=all`);
+        assert.equal(response.status, 200, disabled.output());
         const body = await response.json();
-        assert.equal(response.status, 200);
         assert.equal(body.records.length, 2);
       });
 
       await t.test("flag=false + anonymous GET + scope=mine returns zero matches", async () => {
         const response = await fetch(`${disabled.baseUrl}/api/booking-delivery?scope=mine`);
+        assert.equal(response.status, 200, disabled.output());
         const body = await response.json();
-        assert.equal(response.status, 200);
         assert.deepEqual(body.records, []);
       });
 
@@ -132,7 +137,7 @@ test("Booking Delivery GET remains rollback-safe while write auth stays enforced
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ id: "OWNED", workflowStatus: "รอส่งมอบ" })
         });
-        assert.equal(response.status, 401);
+        assert.equal(response.status, 401, disabled.output());
       });
     } finally {
       await stopServer(disabled.child);
@@ -149,8 +154,8 @@ test("Booking Delivery GET remains rollback-safe while write auth stays enforced
         const response = await fetch(`${enabled.baseUrl}/api/booking-delivery`, {
           headers: { Cookie: `bigcar_sales_profile=${sessionToken()}` }
         });
+        assert.equal(response.status, 200, enabled.output());
         const body = await response.json();
-        assert.equal(response.status, 200);
         assert.equal(body.records.length, 2);
       });
 
@@ -158,7 +163,33 @@ test("Booking Delivery GET remains rollback-safe while write auth stays enforced
         const response = await fetch(`${enabled.baseUrl}/api/booking-delivery`, {
           headers: { Cookie: `bigcar_sales_profile=${sessionToken(2)}` }
         });
-        assert.equal(response.status, 401);
+        assert.equal(response.status, 401, enabled.output());
+      });
+
+      await t.test("authenticated delivery and cancellation update only fixture records", async () => {
+        const url = `${enabled.baseUrl}/api/booking-delivery`;
+        const headers = { Cookie: `bigcar_sales_profile=${sessionToken()}`, "Content-Type": "application/json" };
+        for (const fields of [{ workflowStatus: "รอส่งมอบ" }, { status: "ยกเลิก", cancelReason: "fixture" }]) {
+          const response = await fetch(url, { method: "PATCH", headers, body: JSON.stringify({ id: "OWNED", ...fields }) });
+          assert.equal(response.status, 200, enabled.output());
+          const { record } = await response.json();
+          assert.equal(record.id, "OWNED");
+          assert.equal(fields.status ? record.status : record.workflowStatus, fields.status ?? fields.workflowStatus);
+        }
+      });
+
+      await t.test("Catalog admin route rejects sales users and cross-origin admin requests, and stays disabled in Preview", async () => {
+        const url = `${enabled.baseUrl}/api/admin/chatfuel-catalog`;
+        const sales = { Cookie: `bigcar_sales_profile=${sessionToken()}` };
+        const admin = { Cookie: `bigcar_sales_profile=${sessionToken(1, "admin")}` };
+        assert.equal((await fetch(url, { headers: sales })).status, 403);
+        const response = await fetch(url, { headers: admin });
+        assert.equal(response.status, 200, enabled.output());
+        assert.equal(response.headers.get("cache-control"), "no-store");
+        assert.deepEqual(await response.json(), { enabled: false });
+        assert.equal((await fetch(url, { method: "POST", headers: { ...admin, Origin: "https://untrusted.example" } })).status, 403);
+        assert.equal((await fetch(url, { method: "POST", headers: admin })).status, 403);
+        assert.equal((await fetch(url, { method: "POST", headers: { ...admin, Origin: enabled.baseUrl } })).status, 409);
       });
     } finally {
       await stopServer(enabled.child);

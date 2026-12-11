@@ -30,8 +30,14 @@ export default async function CatalogDryRunPage() {
       <Link href="/admin/crm" className="text-sm underline">กลับหน้าผู้ดูแล CRM</Link>
       <h1 className="text-2xl font-semibold">Chatfuel Catalog Dry Run</h1>
       <p>ตรวจล่าสุด {checkedAt}</p>
-      {!status ? <p role="status">อ่านสถานะการตรวจไม่ได้</p> : !status.enabled ? <p>ยังไม่เปิดตัวตรวจอัตโนมัติ</p> : null}
+      {!status ? <p role="status">อ่านสถานะการตรวจไม่ได้</p> : !status.enabled ? <p>ยังไม่เปิด Server Dry Run</p> : null}
+      <p className="text-sm">ตรวจสถานะรถใน CRM อีกครั้งก่อนรับจอง</p>
       {status?.pending && <p role="status">มีงานตรวจค้างอยู่</p>}
+      {status?.enabled && !status.pending && (
+        <form action="/api/admin/chatfuel-catalog" method="post">
+          <button className="rounded-md border border-slate-300 px-4 py-2 font-medium">เริ่ม Dry Run</button>
+        </form>
+      )}
       {status?.error && <p role="alert">ตรวจไม่สำเร็จ ({status.error})</p>}
       {status?.managedOffersToPause != null && <p>รายการที่ควรพักการเสนอขาย {status.managedOffersToPause} คัน</p>}
       {plan && !plan.fresh && <p role="alert">ผลนี้หมดอายุหรือมีข้อมูลใหม่เข้ามา</p>}

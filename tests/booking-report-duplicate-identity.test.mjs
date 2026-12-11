@@ -20,10 +20,11 @@ test("Booking customer identity prefers exact Citizen/Tax ID and preserves leadi
   assert.equal(resolveBookingCustomerIdentity({ idCard: "", customerName: "  นายทดสอบ   ลูกค้า " }).value, "นายทดสอบ ลูกค้า");
 });
 
-test("only same proven customer and normalized plate requires confirmation", () => {
+test("same normalized name or proven identity on the same plate requires confirmation", () => {
   assert.equal(normalizeBookingPlate("1กก 1234"), "1กก1234");
   assert.equal(requiresBookingDuplicateConfirmation(base, { ...base, plate: "1กก1234" }), true);
-  assert.equal(requiresBookingDuplicateConfirmation(base, { ...base, idCard: "9999999999999" }), false);
+  assert.equal(requiresBookingDuplicateConfirmation(base, { ...base, idCard: "9999999999999" }), true);
+  assert.equal(requiresBookingDuplicateConfirmation(base, { ...base, idCard: "9999999999999", customerName: "ลูกค้าอีกคน" }), false);
   assert.equal(requiresBookingDuplicateConfirmation(base, { ...base, plate: "2ขข 5678" }), false);
   assert.equal(requiresBookingDuplicateConfirmation({ ...base, idCard: "", customerName: "" }, { ...base, idCard: "", customerName: "" }), false);
 });

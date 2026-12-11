@@ -23,6 +23,7 @@ async function startServer() {
     env: {
       ...process.env,
       CHATFUEL_STOCK_TOKEN: token,
+      AUTH_SECRET: "fixture-auth-secret-for-next-middleware-only",
       RDD_AUTH_ENFORCEMENT_ENABLED: "true",
       BIG_CAR_STORE_PROVIDER: "json",
       DATA_PROVIDER: "json",
@@ -61,6 +62,13 @@ const auth = { Authorization: `Bearer ${token}` };
 test("Chatfuel stock route authenticates and searches mock stock via GET and POST", { timeout: 120000 }, async (t) => {
   const server = await startServer();
   t.after(() => stopServer(server.child));
+
+  for (const method of ["GET", "POST"]) {
+    const admin = await fetch(`${server.baseUrl}/api/admin/chatfuel-catalog`, {
+      method, headers: { Authorization: `Bearer ${token}`, Origin: server.baseUrl }, redirect: "manual"
+    });
+    assert.equal(admin.status, 401);
+  }
 
   const unauthorized = await fetch(`${server.baseUrl}/api/chatfuel/stock?q=Toyota`);
   assert.equal(unauthorized.status, 401);

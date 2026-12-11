@@ -26,10 +26,10 @@ test("legacy LINE sender is retired and active sender requires auth plus approve
 
 test("durable outbox is deterministic, locks processing, and never repeats sent events", async () => {
   const dir = await mkdtemp(join(tmpdir(), "crm-outbox-"));
-  process.env.JSON_STORE_PROVIDER = "json";
+  process.env.DATA_PROVIDER = "json";
   process.env.BIG_CAR_DATA_DIR = dir;
-  const outbox = await import("../lib/notification-outbox.ts");
   try {
+    const outbox = await import("../lib/notification-outbox.ts");
     const input = { eventType: "fixture", entityType: "booking", entityId: "BR-A", entityVersion: "1", ownerUserId: "USER-A", routeType: "line_group", routeId: "GROUP-A" };
     const first = await outbox.enqueueNotificationOutbox(input);
     const second = await outbox.enqueueNotificationOutbox(input);
