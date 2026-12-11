@@ -14,8 +14,8 @@ async function accessToken() {
     cache: "no-store",
     signal: AbortSignal.timeout(10_000)
   });
-  if (!response.ok) throw new Error(`Gmail token refresh failed: ${response.status}`);
-  const data = await response.json() as { access_token?: string };
+  const data = await response.json() as { access_token?: string; error?: string };
+  if (!response.ok) throw new Error(`gmail_token_${data.error || response.status}`);
   if (!data.access_token) throw new Error("Gmail token response missing access_token");
   return data.access_token;
 }
