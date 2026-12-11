@@ -171,11 +171,14 @@ export function planCatalogChanges(snapshot, marker, reservations, managed, iden
 }
 
 function disableProduct(identity, current) {
+  const amount = String(current.price?.amount ?? "");
+  const price = current.price?.currency === currency && /^\d+(?:\.\d{1,2})?$/.test(amount)
+    ? { amount, currency } : null;
   return {
     kind: "withdraw", identity, itemID: current.id,
     product: {
       title: current.title, description: "หยุดเสนอขายชั่วคราว โปรดตรวจสอบสถานะกับทีมขาย",
-      price: null, images: [], isAvailable: false
+      price, images: current.imageIDs ?? [], isAvailable: false
     }
   };
 }

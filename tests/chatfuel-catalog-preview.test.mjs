@@ -136,6 +136,7 @@ test("reads and plans before applying; creates, updates RT and withdraws only ow
   const existing = service.goods.get("1");
   assert.match(existing.description, /ทะเบียน กข 2.*สถานที่จอด Internal location/);
   existing.images = [{ id: "photo" }];
+  service.goods.get("2").images = [{ id: "paused-photo" }];
   const revised = inputFor(
     cars[0], { ...cars[1], "ราคาเสนอขายRT": "410,000" },
     cars[2], { ...cars[3], status: "ขายแล้ว" }
@@ -155,6 +156,8 @@ test("reads and plans before applying; creates, updates RT and withdraws only ow
   assert.deepEqual(service.goods.get("1").images, [{ id: "photo" }]);
   assert.equal(service.goods.has("unrelated"), true);
   assert.equal([...service.goods.values()].filter(item => item.isAvailable === false).length, 2);
+  assert.deepEqual(service.goods.get("2").images, [{ id: "paused-photo" }]);
+  assert.equal(service.goods.get("2").price.amount, "399000");
   assert.ok(service.mutations.every(field => field !== "goodsProductDelete"));
   assert.deepEqual((await syncCatalog(revised, service.credentials, { clock })).counts, {
     create: 0, update: 0, withdraw: 0
