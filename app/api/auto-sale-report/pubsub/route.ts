@@ -15,9 +15,24 @@ async function verifyPubSub(request: Request) {
 }
 
 export async function POST(request: Request) {
-  if (!await verifyPubSub(request)) return NextResponse.json({ ok: false, error: "unauthorized_pubsub" }, { status: 401 });
+  const startedAt = Date.now();
+  if (!await verifyPubSub(request)) {
+    console.warn("auto_sale_pubsub", { status: "unauthorized", durationMs: Date.now() - startedAt });
+    return NextResponse.json({ ok: false, error: "unauthorized_pubsub" }, { status: 401 });
+  }
   const body = await request.json().catch(() => null) as { message?: { data?: string; messageId?: string } } | null;
-  if (!body?.message?.data) return NextResponse.json({ ok: false, error: "invalid_pubsub_message" }, { status: 400 });
-  try { return NextResponse.json(await processLatestAutoSaleGmail()); }
-  catch (error) { return NextResponse.json({ ok: false, error: error instanceof Error ? error.message : "gmail_processing_failed" }, { status: 503 }); }
+  const messageId = body?.message?.messageId || "unknown";
+  if (!body?.message?.data) {
+    console.warn("auto_sale_pubsub", { messageId, status: "invalid_message", durationMs: Date.now() - startedAt });
+    return NextResponse.json({ ok: false, error: "invalid_pubsub_message" }, { status: 400 });
+  }
+  try {
+    const outcome = await processLatestAutoSaleGmail();
+    console.info("auto_sale_pubsub", { messageId, status: "processed", durationMs: Date.now() - startedAt });
+    return NextResponse.json(outcome);
+  } catch (error) {
+    const errorCode = error instanceof Error ? error.message.split(":", 1)[0] : "gmail_processing_failed";
+    console.error("auto_sale_pubsub", { messageId, status: "retryable_error", errorCode, durationMs: Date.now() - startedAt });
+    return NextResponse.json({ ok: false, error: error instanceof Error ? error.message : "gmail_processing_failed" }, { status: 503 });
+  }
 }
