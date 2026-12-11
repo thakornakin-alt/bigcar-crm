@@ -3,7 +3,7 @@
 import { ButtonHTMLAttributes, InputHTMLAttributes, ReactNode, useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { Bell, Calculator, CalendarDays, Car, CheckSquare, ClipboardCheck, FileText, Home, LayoutDashboard, Menu, Plus, Radio, Rows3, Settings, UploadCloud, Users, Wrench, X } from "lucide-react";
+import { Bell, Calculator, CalendarDays, Car, CheckSquare, ClipboardCheck, FileText, Gauge, Home, LayoutDashboard, Menu, Plus, Radio, Rows3, Settings, UploadCloud, Users, Wrench, X } from "lucide-react";
 import { useSalesProfile } from "@/lib/use-sales-profile";
 import { profileDisplayName } from "@/lib/user-profile";
 
@@ -126,6 +126,7 @@ const globalNavItems = [
   { href: "/stock-export", label: "สต๊อก", icon: Car },
   { href: "/calculator", label: "ค่างวด", icon: Calculator },
   { href: "/realtime-booking", label: "Realtime Booking", icon: Radio },
+  { href: "/auto-sale-report", label: "Auto Sale Report", icon: Gauge },
   { href: "/booking-reports", label: "รายงานจอง", icon: FileText },
   { href: "/sales-reports", label: "รายงานขาย", icon: FileText },
   { href: "/booking-delivery", label: "ยอดจองทั้งหมด", icon: ClipboardCheck },

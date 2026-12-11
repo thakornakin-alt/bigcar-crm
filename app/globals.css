@@ -10,6 +10,20 @@
   font-weight: 400 900;
 }
 
+.field {
+  min-height: 3rem;
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  border-radius: 0.75rem;
+  border: 1px solid rgba(255,255,255,.12);
+  background: #0b0d11;
+  padding: 0 0.75rem;
+  color: white;
+  outline: none;
+}
+.field:focus { border-color: #d6b66c; }
+
 :root {
   color-scheme: dark;
   background: #07080a;
