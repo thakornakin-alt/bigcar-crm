@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "crypto";
 import * as XLSX from "xlsx";
 import { compareAndSwapJsonStore, jsonStoreInfo, readJsonStoreSnapshot } from "@/lib/json-store";
-import { pushLineText } from "@/lib/line";
+import { pushLineReport } from "@/lib/line";
 
 export type AutoSaleMode = "test" | "live";
 export type AutoSalePaymentType = "ซื้อสด" | "ไฟแนนซ์";
@@ -266,7 +266,9 @@ export async function processAutoSalePrices(input: {
     else if (process.env.AUTO_SALE_REPORT_LIVE_ENABLED !== "true" || process.env.VERCEL_ENV === "preview") errorCode = "live_mode_disabled";
     else {
       try {
-        await pushLineText(item.lineGroupId, message);
+        // Reuse the exact LINE report transport used by Sales Report. Auto Sale
+        // has no attachments, so this sends the prepared report as one text push.
+        await pushLineReport(item.lineGroupId, message, []);
         status = "sent";
       } catch (error) {
         status = "failed";

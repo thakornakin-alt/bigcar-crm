@@ -85,3 +85,10 @@ test("security boundary is fail-closed and Preview cannot activate live sending"
   assert.match(core, /process\.env\.VERCEL_ENV === "preview"/);
   assert.match(core, /AUTO_SALE_REPORT_LIVE_ENABLED !== "true"/);
 });
+
+test("automatic delivery reuses the existing Sales Report LINE transport", async () => {
+  const source = await readFile(join(process.cwd(), "lib", "auto-sale-report.ts"), "utf8");
+  assert.match(source, /import \{ pushLineReport \} from "@\/lib\/line"/);
+  assert.match(source, /await pushLineReport\(item\.lineGroupId, message, \[\]\)/);
+  assert.doesNotMatch(source, /pushLineText\(item\.lineGroupId/);
+});
