@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { updateReportStatus } from "@/lib/apps-script";
+import { deferCatalogRefresh } from "@/lib/chatfuel-catalog-server";
 
 export const dynamic = "force-dynamic";
 
@@ -15,6 +16,7 @@ export async function POST(request: Request) {
     }
 
     const report = await updateReportStatus({ id, type, status });
+    deferCatalogRefresh();
     return NextResponse.json({ report });
   } catch (error) {
     return NextResponse.json(

@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { deferCatalogRefresh } from "@/lib/chatfuel-catalog-server";
 import { checkSalesReportDuplicate, listReportHistory, saveSalesReport } from "@/lib/apps-script";
 import { captureBookingDeliverySalespersonFromSalesReport, syncBookingDeliveryForSalesReport } from "@/lib/booking-delivery";
 import { buildSalesPaymentDetail, renderSalesReport } from "@/lib/sales-report";
@@ -256,6 +257,7 @@ export async function POST(request: Request) {
         metadata: { source: "sales_report_authenticated_self_selection" }
       }));
     }
+    deferCatalogRefresh();
     return NextResponse.json({ report: saved }, { status: 201 });
   } catch (error) {
     if (error instanceof RequestAuthError) return NextResponse.json({ error: error.message }, { status: error.status });

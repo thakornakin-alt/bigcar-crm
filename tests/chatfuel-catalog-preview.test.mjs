@@ -113,8 +113,7 @@ function catalogService() {
       mutations.push(field);
       const { itemID, product } = variables;
       const id = itemID || String(mutations.length);
-      if (field === "goodsProductDelete") goods.delete(id);
-      else goods.set(id, { ...product, __typename: "GoodsProduct", id, images: product.images.map(image => ({ id: image })) });
+      goods.set(id, { ...product, __typename: "GoodsProduct", id, images: product.images.map(image => ({ id: image })) });
       if (field === failAfterMutation) throw new Error("mock-token");
       return { ok: true, json: async () => ({ data: { [field]: { id } } }) };
     }
@@ -155,6 +154,8 @@ test("reads and plans before applying; creates, updates RT and withdraws only ow
   assert.equal(service.goods.get("1").price.amount, "410000");
   assert.deepEqual(service.goods.get("1").images, [{ id: "photo" }]);
   assert.equal(service.goods.has("unrelated"), true);
+  assert.equal([...service.goods.values()].filter(item => item.isAvailable === false).length, 2);
+  assert.ok(service.mutations.every(field => field !== "goodsProductDelete"));
   assert.deepEqual((await syncCatalog(revised, service.credentials, { clock })).counts, {
     create: 0, update: 0, withdraw: 0
   });

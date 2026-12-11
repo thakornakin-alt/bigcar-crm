@@ -1,9 +1,12 @@
 import { createHash } from "crypto";
 import * as XLSX from "xlsx";
-import { importStock, listStockVehicles } from "@/lib/apps-script";
+import { getStockImportStatus, importStock, listStockVehicles } from "@/lib/apps-script";
 import { clearAllLineReservations } from "@/lib/line-reservations";
 import { readJsonStore, writeJsonStore } from "@/lib/json-store";
 import { saveStockExtraFields } from "@/lib/stock-extra-fields";
+import { catalogServerEnabled, deferCatalogRefresh } from "@/lib/chatfuel-catalog-server";
+import { beginStockImportIntegrity, finishStockImportIntegrity, readStockImportIntegrity } from "@/lib/stock-import-integrity";
+import { markStockSnapshotVersion } from "@/lib/stock/stock-snapshot";
 import type { StockVehicle } from "@/lib/types";
 
 export type StockStagingStatus = "Pending" | "Confirmed" | "Rejected" | "Duplicate" | "Ignored" | "Excluded";
@@ -394,6 +397,9 @@ export async function confirmStockStagingItem(id: string, confirmedBy = "CRM Use
   if (item.status === "Confirmed") throw new Error("ไฟล์นี้ Confirm ไปแล้ว");
   if (!item.validation.ok) throw new Error(item.validation.errors.join(", ") || "ไฟล์ไม่ผ่าน validation");
 
+  const integrity = catalogServerEnabled()
+    ? await beginStockImportIntegrity(item.fileName, item.totalCars).catch(() => null)
+    : null;
   const result = await importStock({ rows: item.rows, sourceName: item.fileName, clearExisting: true });
   await saveStockExtraFields(item.rows, { clearExisting: true });
   const clearedReservations = await clearAllLineReservations(`stock-staging-confirm:${item.fileName}`);
@@ -411,6 +417,16 @@ export async function confirmStockStagingItem(id: string, confirmedBy = "CRM Use
   item.confirmedBy = confirmedBy;
   store.latestConfirmedId = item.id;
   await writeStore(store);
+  deferCatalogRefresh(async () => {
+    if (!integrity) return;
+    const destination = await getStockImportStatus();
+    if ((await readStockImportIntegrity()).startedAt !== integrity.startedAt) return;
+    const verified = await finishStockImportIntegrity({
+      sourceName: item.fileName, expectedTotal: item.totalCars, persistedTotal: destination.total,
+      startedAt: integrity.startedAt
+    });
+    if (verified.status === "complete") await markStockSnapshotVersion(item.fileName);
+  });
   return {
     item: { ...item, rows: [], previewRows: item.previewRows },
     result,

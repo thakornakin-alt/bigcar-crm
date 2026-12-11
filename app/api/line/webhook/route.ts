@@ -3,6 +3,7 @@ import { LineWebhookEvent, LineQuickReplyItem, replyLineText, replyLineTextWithQ
 import { saveLineGroup, saveLineWebhookLog } from "@/lib/apps-script";
 import { saveStoredLineGroup } from "@/lib/line-group-store";
 import { applyLineReservationCommands } from "@/lib/line-reservations";
+import { deferCatalogRefresh } from "@/lib/chatfuel-catalog-server";
 import { handleRddLineTrackerMessage, isRddLineTrackerCommand, formatRddLineCase, getSelectedRddLineCaseId, rememberRddLineWebhook, wasRddLineWebhookProcessed } from "@/lib/rdd-line-tracker";
 import { getRddLineSettings } from "@/lib/rdd-line-settings";
 import { listBookingDeliveryRecordsWithRevision } from "@/lib/booking-delivery";
@@ -34,7 +35,7 @@ export async function POST(request:Request){
   // Legacy Apps Script logging/group sync is intentionally kept out of this path.
   const reservationInputs=events.map(event=>({text:String(event.message?.text||"").trim(),sourceGroupId:event.source?.groupId||event.source?.roomId||"",receivedAt})).filter(input=>input.text);
   if(reservationInputs.length){
-    try{await applyLineReservationCommands(reservationInputs)}catch(error){console.error("[line-reservation] persist failed",error)}
+    try{if(await applyLineReservationCommands(reservationInputs))deferCatalogRefresh()}catch(error){console.error("[line-reservation] persist failed",error)}
   }
 
   void saveLineWebhookLog({receivedAt,signatureValid:"yes",eventCount:String(events.length),source:sourceSummary,error:webhookError}).catch(()=>undefined);

@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { deferCatalogRefresh } from "@/lib/chatfuel-catalog-server";
 import { getRddFeatureFlags } from "@/lib/feature-flags";
 import { appendRddActivity } from "@/lib/rdd-activity";
 import { RequestAuthError, requireWritableUser } from "@/lib/request-user";
@@ -20,6 +21,7 @@ export async function PATCH(request: Request) {
     const actor = await requireWritableUser();
     const input = validateRddWorkspacePatchBody(await request.json());
     const result = await updateRddWorkspaceRecord({ ...input, actor });
+    deferCatalogRefresh();
 
     let activityEventId = "";
     const warnings: string[] = [];

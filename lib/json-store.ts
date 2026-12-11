@@ -240,7 +240,8 @@ export async function compareAndSwapJsonStore<T>(
   if (storeProvider() === "supabase") {
     const { table } = supabaseConfig();
     const key = encodeURIComponent(fileName);
-    const revision = new Date().toISOString();
+    const expectedTime = Date.parse(expectedRevision);
+    const revision = new Date(Math.max(Date.now(), Number.isFinite(expectedTime) ? expectedTime + 1 : 0)).toISOString();
     if (expectedRevision === "missing") {
       const inserted = await supabaseRequest<SupabaseStoreRow[]>(
         `${table}?on_conflict=store_key&select=store_key,updated_at`,

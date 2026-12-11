@@ -4,6 +4,7 @@ import { clearAllLineReservations } from "@/lib/line-reservations";
 import type { StockVehicle } from "@/lib/types";
 import { saveStockExtraFields } from "@/lib/stock-extra-fields";
 import { markStockSnapshotVersion } from "@/lib/stock/stock-snapshot";
+import { deferCatalogRefresh } from "@/lib/chatfuel-catalog-server";
 import {
   beginStockImportIntegrity,
   finishStockImportIntegrity,
@@ -117,6 +118,7 @@ export async function POST(request: Request) {
     await saveStockExtraFields(rows, { clearExisting });
     const stockSnapshotVersion = await markStockSnapshotVersion(sourceName);
     const clearedReservations = await clearAllLineReservations(`stock-import:${sourceName || "manual"}`);
+    deferCatalogRefresh();
     console.log(
       "[stock-import-line-reservation-clear]",
       JSON.stringify({

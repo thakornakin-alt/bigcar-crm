@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { deferCatalogRefresh } from "@/lib/chatfuel-catalog-server";
 import { renderBookingReport } from "@/lib/booking-report";
 import { checkBookingReportDuplicate, listSalesUsers, lookupBookingListCommissionGroup, saveBookingReport } from "@/lib/apps-script";
 import { upsertBookingDeliveryFromBookingReport } from "@/lib/booking-delivery";
@@ -199,8 +200,10 @@ export async function POST(request: Request) {
         reportId: result.report.id,
         warning: result.warning
       });
+      deferCatalogRefresh();
       return NextResponse.json(result, { status: 207 });
     }
+    deferCatalogRefresh();
     return NextResponse.json(result, { status: 201 });
   } catch (error) {
     if (error instanceof BookingDuplicateRequiredError) {

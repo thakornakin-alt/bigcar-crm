@@ -119,7 +119,7 @@ export function planCatalogChanges(snapshot, marker, reservations, managed, iden
   const actions = [];
 
   for (const [identity, current] of managed) {
-    if (!sourceByKey.has(identity)) actions.push({ kind: "withdraw", identity, itemID: current.id });
+    if (!sourceByKey.has(identity) && current.isAvailable) actions.push(disableProduct(identity, current));
   }
 
   for (const [identity, vehicle] of sourceByKey) {
@@ -133,6 +133,7 @@ export function planCatalogChanges(snapshot, marker, reservations, managed, iden
         `เกียร์ ${vehicle.gear || "สอบถาม"}`,
         `ทะเบียน ${vehicle.plate}`,
         `สถานที่จอด ${vehicle.parkingLocation}`,
+        ...(vehicle.vehicleGroup ? [`ประเภทรถ ${vehicle.vehicleGroup}`] : []),
         ...vehicle.materialDefects.map(fact => `ข้อบกพร่องสำคัญ: ${fact}`),
         vehicle.conditionReviewPending
           ? "โปรดให้ทีมขายตรวจสอบและแจ้งข้อบกพร่องสำคัญก่อนตัดสินใจซื้อ"
@@ -163,9 +164,27 @@ export function planCatalogChanges(snapshot, marker, reservations, managed, iden
     excluded: eligibility.excluded,
     conditionReviewPending: eligibility.products.filter(product => product.conditionReviewPending).length,
     withMaterialDefects: eligibility.products.filter(product => product.materialDefects.length > 0).length,
+    unchanged: eligibility.totalEligible - actions.filter(action => action.kind !== "withdraw").length,
     statusBreakdown: eligibility.statusBreakdown,
     blockedByFeed: eligibility.blockedByFeed
   };
+}
+
+function disableProduct(identity, current) {
+  return {
+    kind: "withdraw", identity, itemID: current.id,
+    product: {
+      title: current.title, description: "หยุดเสนอขายชั่วคราว โปรดตรวจสอบสถานะกับทีมขาย",
+      price: null, images: [], isAvailable: false
+    }
+  };
+}
+
+export function planCatalogPause(catalog, identitySecret) {
+  if (typeof identitySecret !== "string" || identitySecret.length < 32) throw new Error("Catalog identity secret is required");
+  return [...managedInventory(catalog, identitySecret)]
+    .filter(([, item]) => item.isAvailable)
+    .map(([identity, item]) => disableProduct(identity, item));
 }
 
 const operations = {
@@ -194,9 +213,9 @@ const operations = {
     }`
   },
   withdraw: {
-    field: "goodsProductDelete",
-    query: `mutation CatalogWithdraw($botID: BotID!, $itemID: GoodsItemID!) {
-      goodsProductDelete(botID: $botID, itemID: $itemID) { id }
+    field: "goodsProductUpdate",
+    query: `mutation CatalogWithdraw($botID: BotID!, $itemID: GoodsItemID!, $product: GoodsProductInput!) {
+      goodsProductUpdate(botID: $botID, itemID: $itemID, product: $product) { id }
     }`
   }
 };
@@ -230,23 +249,23 @@ export async function readCatalog({ botID, ...credentials }) {
 export async function sendCatalogAction(action, { botID, ...credentials }) {
   if (!Object.hasOwn(operations, action?.kind) || action.kind === "read" ||
       (action.kind !== "create" && !action.itemID) ||
-      (action.kind !== "withdraw" && !action.product)) {
+      !action.product || (action.kind === "withdraw" && action.product.isAvailable !== false)) {
     throw new Error("A valid Catalog action is required");
   }
   const variables = { botID };
   if (action.kind !== "create") variables.itemID = action.itemID;
-  if (action.kind !== "withdraw") variables.product = action.product;
+  variables.product = action.product;
   return (await requestCatalog(operations[action.kind], variables, credentials)).id;
 }
 
-function prepareSync(input, botID, current, now) {
+function prepareSync(input, botID, current, now, crmReservations) {
   const { stock, marker, sources, expectedSources, identitySecret, coverage } = input;
   if (typeof identitySecret !== "string" || identitySecret.length < 32) {
     throw new Error("Catalog identity secret is required");
   }
-  const reservations = reconcileReservations(sources, expectedSources, now, coverage);
+  const reservations = crmReservations ?? reconcileReservations(sources, expectedSources, now, coverage);
   const { actions, totalEligible, totalInput, excluded, statusBreakdown, blockedByFeed,
-    conditionReviewPending, withMaterialDefects } = planCatalogChanges(
+    conditionReviewPending, withMaterialDefects, unchanged } = planCatalogChanges(
     stock, marker, reservations, managedInventory(current, identitySecret), identitySecret, now
   );
   const fingerprint = createHmac("sha256", identitySecret).update(JSON.stringify({
@@ -258,13 +277,17 @@ function prepareSync(input, botID, current, now) {
     actions,
     summary: {
       fingerprint, counts, totalInput, totalEligible, totalExcluded: totalInput - totalEligible,
-      excluded, statusBreakdown, blockedByFeed, conditionReviewPending, withMaterialDefects
+      excluded, statusBreakdown, blockedByFeed, conditionReviewPending, withMaterialDefects, unchanged
     }
   };
 }
 
 export function summarizeCatalogPlan(input, botID, current, now = Date.now()) {
   return prepareSync(input, botID, current, now).summary;
+}
+
+export function summarizeServerCatalogPlan(input, reservations, botID, current, now = Date.now()) {
+  return prepareSync(input, botID, current, now, reservations).summary;
 }
 
 // By default the only network call is a Catalog query. Callers that are authorized

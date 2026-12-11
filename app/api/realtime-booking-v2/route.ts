@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { deferCatalogRefresh } from "@/lib/chatfuel-catalog-server";
 import { createRealtimeBookingV2Queue, ensureRealtimeBookingV2Store, getRealtimeBookingV2Dashboard } from "@/lib/realtime-booking-v2";
 import { SYSTEM_VERSION_HEADER } from "@/lib/system-version";
 import { requireWritableUser, RequestAuthError } from "@/lib/request-user";
@@ -34,6 +35,7 @@ export async function POST(request: Request) {
       discount: Number(body.discount || 0)
     });
     await saveCaseOwnership(ownershipFromUser(actor, { caseType: "realtime_booking_v2", caseId: item.id }));
+    deferCatalogRefresh();
     let notificationOutboxProcessed = 0;
     let notificationWarning = "";
     try {

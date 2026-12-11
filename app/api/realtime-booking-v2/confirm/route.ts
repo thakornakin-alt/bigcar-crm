@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { deferCatalogRefresh } from "@/lib/chatfuel-catalog-server";
 import { ensureRealtimeBookingV2Store, confirmRealtimeBookingV2Booking } from "@/lib/realtime-booking-v2";
 import { upsertBookingDeliveryFromRealtimeBookingV2 } from "@/lib/realtime-booking-to-delivery";
 
@@ -19,6 +20,7 @@ export async function POST(request: Request) {
       warning = deliveryError instanceof Error ? deliveryError.message : "บันทึก Booking Delivery ไม่สำเร็จ";
       console.error("[realtime-booking-v2/confirm] booking delivery upsert failed", deliveryError);
     }
+    deferCatalogRefresh();
     return NextResponse.json({ ok: true, item, warning });
   } catch (error) {
     return NextResponse.json(

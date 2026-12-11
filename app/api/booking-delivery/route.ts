@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { deferCatalogRefresh } from "@/lib/chatfuel-catalog-server";
 import {
   getLastBookingDeliveryTiming,
   listBookingDeliveryRecords,
@@ -156,6 +157,7 @@ export async function PATCH(request: Request) {
       source: "api",
       after: { status: record.status, workflowStatus: record.workflowStatus, recordVersion: record.recordVersion }
     });
+    deferCatalogRefresh();
     return NextResponse.json({ record });
   } catch (error) {
     if (error instanceof RequestAuthError) return NextResponse.json({ error: error.message }, { status: error.status });
