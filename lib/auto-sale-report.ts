@@ -92,30 +92,36 @@ export function parseAutoSaleRtWorkbook(buffer: Buffer) {
   for (const sheetName of workbook.SheetNames) {
     if (/delay\s*7|ประมูล/i.test(sheetName)) continue;
     const sheet = workbook.Sheets[sheetName];
-    for (let headerRow = 0; headerRow < 12; headerRow += 1) {
-      const rows = XLSX.utils.sheet_to_json<Record<string, unknown>>(sheet, { defval: "", range: headerRow });
-      if (!rows.length) continue;
-      const headers = Object.keys(rows[0]);
+    const matrix = XLSX.utils.sheet_to_json<unknown[]>(sheet, { header: 1, defval: "", raw: true });
+    for (let headerRow = 0; headerRow < Math.min(12, matrix.length); headerRow += 1) {
+      const headers = matrix[headerRow].map(text);
       const plateKey = pickHeader(headers, ["ทะเบียน", "ทะเบียนรถ", "plate", "licenseplate", "regno", "เลขทะเบียน"]);
       const priceKey = pickHeader(headers, ["ราคาเสนอขายRT", "ราคา RT", "ราคาrt", "ราคามาตรฐาน", "rtprice"]);
       if (!plateKey || !priceKey) continue;
       const statusKey = pickHeader(headers, ["สถานะ", "กลุ่มสถานะ", "status"]);
       const sellerKey = pickHeader(headers, ["ชื่อผู้ขาย", "ผู้ขาย", "seller"]);
       const locationKey = pickHeader(headers, ["Location", "สถานที่", "location"]);
-      const parsed = rows.flatMap((row) => {
-        const plate = text(row[plateKey]);
-        const price = money(row[priceKey]);
+      const index = (key?: string) => key ? headers.indexOf(key) : -1;
+      const plateIndex = index(plateKey);
+      const priceIndex = index(priceKey);
+      const statusIndex = index(statusKey);
+      const sellerIndex = index(sellerKey);
+      const locationIndex = index(locationKey);
+      const parsed = matrix.slice(headerRow + 1).flatMap((row) => {
+        const plate = text(row[plateIndex]);
+        const price = money(row[priceIndex]);
         if (!plate || price === null) return [];
         return [{
           plate,
           normalizedPlate: normalizeAutoSalePlate(plate),
           price,
-          status: statusKey ? text(row[statusKey]) : "",
-          seller: sellerKey ? text(row[sellerKey]) : "",
-          location: locationKey ? text(row[locationKey]) : ""
+          status: statusIndex >= 0 ? text(row[statusIndex]) : "",
+          seller: sellerIndex >= 0 ? text(row[sellerIndex]) : "",
+          location: locationIndex >= 0 ? text(row[locationIndex]) : ""
         }];
       });
       if (parsed.length > best.length) best = parsed;
+      break;
     }
   }
   return best;
@@ -124,6 +130,27 @@ export function parseAutoSaleRtWorkbook(buffer: Buffer) {
 export function isAutoSaleRtRowEligible(row: RtPriceRow) {
   const state = `${row.status} ${row.seller} ${row.location}`.toLowerCase();
   return !/(จอง|ขายแล้ว|sold|auction|ประมูล)/i.test(state);
+}
+
+function isTerminalRtRow(row: RtPriceRow) {
+  const state = `${row.status} ${row.seller} ${row.location}`.toLowerCase();
+  return /(ขายแล้ว|sold|auction|ประมูล)/i.test(state);
+}
+
+function normalizedPerson(value: string) {
+  return text(value).normalize("NFKC").toLowerCase().replace(/[\s()_.-]/g, "");
+}
+
+export function isAutoSaleRtRowEligibleForCase(row: RtPriceRow, item: Pick<AutoSaleCase, "ownerDisplayName">) {
+  if (isTerminalRtRow(row)) return false;
+  if (!/(จอง|booked|reserved)/i.test(row.status)) return true;
+  const seller = normalizedPerson(row.seller);
+  if (!seller) return false;
+  const configured = String(process.env.AUTO_SALE_OWNER_ALIASES || "บิ๊ก,ฐากร").split(",");
+  const aliases = [item.ownerDisplayName, ...configured]
+    .flatMap((value) => [normalizedPerson(value), ...text(value).split(/\s+/).map(normalizedPerson)])
+    .filter((value) => value.length >= 2);
+  return aliases.some((alias) => seller.includes(alias) || alias.includes(seller));
 }
 
 export function buildAutoSaleMessage(item: AutoSaleCase, price: number) {
@@ -226,49 +253,57 @@ export async function processAutoSalePrices(input: {
 }) {
   const now = input.now || Date.now;
   const snapshot = await readJsonStoreSnapshot(STORE_FILE, EMPTY);
-  const priceMap = new Map(input.rows.filter(isAutoSaleRtRowEligible).map((row) => [row.normalizedPlate, row]));
+  const priceMap = new Map(input.rows.filter((row) => !isTerminalRtRow(row)).map((row) => [row.normalizedPlate, row]));
   const matchedAt = now();
   const results: AutoSaleDelivery[] = [];
-  for (const item of Object.values(snapshot.data.cases).filter((candidate) => candidate.enabled)) {
+  const candidates = Object.values(snapshot.data.cases).filter((candidate) => candidate.enabled).flatMap((item) => {
     const row = priceMap.get(item.normalizedPlate);
-    if (!row) continue;
+    if (!row || !isAutoSaleRtRowEligibleForCase(row, item)) return [];
     const key = idempotencyKey({ caseId: item.id, messageId: input.messageId, attachment: input.attachment, normalizedPlate: item.normalizedPlate });
-    const currentSnapshot = await readJsonStoreSnapshot(STORE_FILE, EMPTY);
-    if (currentSnapshot.data.deliveries[key]) { results.push(currentSnapshot.data.deliveries[key]); continue; }
-    if (item.preventDuplicate) {
-      const earlier = Object.values(currentSnapshot.data.deliveries).find((delivery) =>
-        delivery.caseId === item.id && delivery.price === row.price && ["test_confirmed", "sent"].includes(delivery.status)
-      );
-      if (earlier) { results.push(earlier); continue; }
-    }
     const submittedAt = now();
-    let status: AutoSaleDelivery["status"] = "blocked";
-    let errorCode = "";
     const message = buildAutoSaleMessage(item, row.price);
     const reservation: AutoSaleDelivery = {
       id: randomUUID(), idempotencyKey: key, caseId: item.id, sourceMessageId: input.messageId,
-      sourceAttachment: input.attachment, plate: item.plate, price: row.price, mode: currentSnapshot.data.mode,
+      sourceAttachment: input.attachment, plate: item.plate, price: row.price, mode: snapshot.data.mode,
       status: "processing", message, createdAt: new Date().toISOString(),
       timings: { emailReceivedMs: input.emailReceivedMs, fileDownloadedMs: input.fileDownloadedMs, parsedMs: input.parsedMs, matchedMs: matchedAt, submittedMs: submittedAt, deliveryConfirmedMs: 0 }
     };
-    let reserved = false;
-    await mutateStore((store) => {
-      if (!store.deliveries[key]) { store.deliveries[key] = reservation; reserved = true; }
-    });
-    if (!reserved) {
-      const latest = await readJsonStoreSnapshot(STORE_FILE, EMPTY);
-      if (latest.data.deliveries[key]) results.push(latest.data.deliveries[key]);
-      continue;
+    return [{ item, row, key, reservation }];
+  });
+
+  const reserved: typeof candidates = [];
+  let runMode: AutoSaleMode = snapshot.data.mode;
+  let emergencyStop = snapshot.data.emergencyStop;
+  await mutateStore((store) => {
+    runMode = store.mode;
+    emergencyStop = store.emergencyStop;
+    for (const candidate of candidates) {
+      const exactReplay = store.deliveries[candidate.key];
+      if (exactReplay) { results.push(exactReplay); continue; }
+      if (candidate.item.preventDuplicate) {
+        const semanticReplay = Object.values(store.deliveries).find((delivery) =>
+          delivery.caseId === candidate.item.id && delivery.price === candidate.row.price && ["test_confirmed", "sent"].includes(delivery.status)
+        );
+        if (semanticReplay) { results.push(semanticReplay); continue; }
+      }
+      candidate.reservation.mode = store.mode;
+      store.deliveries[candidate.key] = candidate.reservation;
+      reserved.push(candidate);
     }
-    if (currentSnapshot.data.emergencyStop) errorCode = "emergency_stop";
+  });
+
+  const completed = await Promise.all(reserved.map(async ({ item, row, key, reservation }) => {
+    let status: AutoSaleDelivery["status"] = "blocked";
+    let errorCode = "";
+    if (emergencyStop) errorCode = "emergency_stop";
     else if (item.maxPrice && row.price > item.maxPrice) errorCode = "price_over_limit";
-    else if (snapshot.data.mode === "test") status = "test_confirmed";
+    else if (runMode === "test") status = "test_confirmed";
     else if (process.env.AUTO_SALE_REPORT_LIVE_ENABLED !== "true" || process.env.VERCEL_ENV === "preview") errorCode = "live_mode_disabled";
     else {
       try {
         // Reuse the exact LINE report transport used by Sales Report. Auto Sale
         // has no attachments, so this sends the prepared report as one text push.
-        await pushLineReport(item.lineGroupId, message, []);
+        await pushLineReport(item.lineGroupId, reservation.message, []);
         status = "sent";
       } catch (error) {
         status = "failed";
@@ -278,19 +313,24 @@ export async function processAutoSalePrices(input: {
     const confirmedAt = now();
     const delivery: AutoSaleDelivery = {
       id: reservation.id, idempotencyKey: key, caseId: item.id, sourceMessageId: input.messageId,
-      sourceAttachment: input.attachment, plate: item.plate, price: row.price, mode: snapshot.data.mode,
-      status, message, errorCode: errorCode || undefined, createdAt: new Date().toISOString(),
+      sourceAttachment: input.attachment, plate: item.plate, price: row.price, mode: runMode,
+      status, message: reservation.message, errorCode: errorCode || undefined, createdAt: reservation.createdAt,
       timings: {
         emailReceivedMs: input.emailReceivedMs,
         fileDownloadedMs: input.fileDownloadedMs,
         parsedMs: input.parsedMs,
         matchedMs: matchedAt,
-        submittedMs: submittedAt,
+        submittedMs: reservation.timings.submittedMs,
         deliveryConfirmedMs: confirmedAt
       }
     };
-    await mutateStore((store) => { store.deliveries[key] = delivery; });
-    results.push(delivery);
+    return delivery;
+  }));
+  if (completed.length) {
+    await mutateStore((store) => {
+      for (const delivery of completed) store.deliveries[delivery.idempotencyKey] = delivery;
+    });
+    results.push(...completed);
   }
   return { results, eligibleRows: priceMap.size, matchedAt };
 }
