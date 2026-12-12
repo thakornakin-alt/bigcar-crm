@@ -82,6 +82,12 @@ function supabaseConfig() {
   return { url, serviceRoleKey, table };
 }
 
+export function supabaseStoreAuthHeaders(apiKey: string): Record<string, string> {
+  return apiKey.startsWith("sb_")
+    ? { apikey: apiKey }
+    : { apikey: apiKey, Authorization: `Bearer ${apiKey}` };
+}
+
 async function supabaseRequest<T>(
   pathName: string,
   init: RequestInit = {},
@@ -94,8 +100,7 @@ async function supabaseRequest<T>(
     const response = await fetch(`${url}/rest/v1/${pathName}`, {
       ...init,
       headers: {
-        apikey: serviceRoleKey,
-        Authorization: `Bearer ${serviceRoleKey}`,
+        ...supabaseStoreAuthHeaders(serviceRoleKey),
         "Content-Type": "application/json",
         ...(init.headers || {})
       },

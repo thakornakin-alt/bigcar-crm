@@ -7,11 +7,20 @@ import * as XLSX from "xlsx";
 import { performance } from "node:perf_hooks";
 import { buildAutoSaleMessage, getAutoSaleDashboard, isAutoSaleRtRowEligible, isAutoSaleRtRowEligibleForCase, normalizeAutoSalePlate, parseAutoSaleRtWorkbook, processAutoSalePrices, saveAutoSaleCase, setAutoSaleSystem } from "../lib/auto-sale-report.ts";
 import { AUTO_SALE_GMAIL_DEFAULT_QUERY } from "../lib/auto-sale-gmail.ts";
+import { supabaseStoreAuthHeaders } from "../lib/json-store.ts";
 
 test("Gmail RT query excludes unrelated attachments and Delay 7 Days", () => {
   assert.match(AUTO_SALE_GMAIL_DEFAULT_QUERY, /filename:xlsx/);
   assert.match(AUTO_SALE_GMAIL_DEFAULT_QUERY, /subject:Pricing/);
   assert.match(AUTO_SALE_GMAIL_DEFAULT_QUERY, /-subject:\"Delay 7 Days\"/);
+});
+
+test("Supabase opaque secret key is never sent as a bearer JWT", () => {
+  assert.deepEqual(supabaseStoreAuthHeaders("sb_secret_preview"), { apikey: "sb_secret_preview" });
+  assert.deepEqual(supabaseStoreAuthHeaders("legacy.jwt.value"), {
+    apikey: "legacy.jwt.value",
+    Authorization: "Bearer legacy.jwt.value"
+  });
 });
 
 function workbookBuffer() {
