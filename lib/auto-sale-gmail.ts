@@ -7,10 +7,11 @@ function requiredEnv(name: string) {
 }
 
 async function accessToken() {
+  const refreshToken = process.env.AUTO_SALE_GMAIL_REFRESH_TOKEN || requiredEnv("GMAIL_REFRESH_TOKEN");
   const response = await fetch("https://oauth2.googleapis.com/token", {
     method: "POST",
     headers: { "Content-Type": "application/x-www-form-urlencoded" },
-    body: new URLSearchParams({ client_id: requiredEnv("GMAIL_CLIENT_ID"), client_secret: requiredEnv("GMAIL_CLIENT_SECRET"), refresh_token: requiredEnv("GMAIL_REFRESH_TOKEN"), grant_type: "refresh_token" }),
+    body: new URLSearchParams({ client_id: requiredEnv("GMAIL_CLIENT_ID"), client_secret: requiredEnv("GMAIL_CLIENT_SECRET"), refresh_token: refreshToken, grant_type: "refresh_token" }),
     cache: "no-store",
     signal: AbortSignal.timeout(10_000)
   });
