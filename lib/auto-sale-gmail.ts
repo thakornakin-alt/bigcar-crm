@@ -1,5 +1,7 @@
 import { parseAutoSaleRtWorkbook, processAutoSalePrices } from "@/lib/auto-sale-report";
 
+export const AUTO_SALE_GMAIL_DEFAULT_QUERY = 'newer_than:7d has:attachment filename:xlsx {subject:Pricing subject:RT subject:ราคา} -subject:"Delay 7 Days"';
+
 function requiredEnv(name: string) {
   const value = process.env[name];
   if (!value) throw new Error(`Missing environment variable: ${name}`);
@@ -52,8 +54,8 @@ function decode(data: string) {
 
 export async function processLatestAutoSaleGmail() {
   const token = await accessToken();
-  const query = process.env.AUTO_SALE_REPORT_GMAIL_QUERY || "newer_than:2d has:attachment";
-  const list = await gmail<{ messages?: Array<{ id: string }> }>(`/messages?q=${encodeURIComponent(query)}&maxResults=10`, token);
+  const query = process.env.AUTO_SALE_REPORT_GMAIL_QUERY || AUTO_SALE_GMAIL_DEFAULT_QUERY;
+  const list = await gmail<{ messages?: Array<{ id: string }> }>(`/messages?q=${encodeURIComponent(query)}&maxResults=20`, token);
   for (const summary of list.messages || []) {
     const message = await gmail<any>(`/messages/${encodeURIComponent(summary.id)}?format=full`, token);
     const sender = header(message, "From").toLowerCase();

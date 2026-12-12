@@ -6,6 +6,13 @@ import { join } from "node:path";
 import * as XLSX from "xlsx";
 import { performance } from "node:perf_hooks";
 import { buildAutoSaleMessage, getAutoSaleDashboard, isAutoSaleRtRowEligible, isAutoSaleRtRowEligibleForCase, normalizeAutoSalePlate, parseAutoSaleRtWorkbook, processAutoSalePrices, saveAutoSaleCase, setAutoSaleSystem } from "../lib/auto-sale-report.ts";
+import { AUTO_SALE_GMAIL_DEFAULT_QUERY } from "../lib/auto-sale-gmail.ts";
+
+test("Gmail RT query excludes unrelated attachments and Delay 7 Days", () => {
+  assert.match(AUTO_SALE_GMAIL_DEFAULT_QUERY, /filename:xlsx/);
+  assert.match(AUTO_SALE_GMAIL_DEFAULT_QUERY, /subject:Pricing/);
+  assert.match(AUTO_SALE_GMAIL_DEFAULT_QUERY, /-subject:\"Delay 7 Days\"/);
+});
 
 function workbookBuffer() {
   const rows = [
